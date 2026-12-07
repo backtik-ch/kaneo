@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vite-plus/test";
 import db, { schema } from "../../apps/api/src/database";
 import { createApp } from "../../apps/api/src/index";
 import { mockAnonymousSession, mockAuthenticatedSession } from "./helpers/auth";
@@ -125,20 +125,20 @@ describe("API integration: workspace invite candidates", () => {
     ]);
   });
 
-  it.each([
-    "admin",
-    "owner",
-  ])("allows %s to fetch an empty list", async (role) => {
-    const target = await createWorkspaceMember({ role });
-    mockAuthenticatedSession(target.user);
-    const { app } = createApp();
-    const response = await app.request(
-      `/api/workspace/${target.workspace.id}/invite-candidates`,
-    );
+  it.each(["admin", "owner"])(
+    "allows %s to fetch an empty list",
+    async (role) => {
+      const target = await createWorkspaceMember({ role });
+      mockAuthenticatedSession(target.user);
+      const { app } = createApp();
+      const response = await app.request(
+        `/api/workspace/${target.workspace.id}/invite-candidates`,
+      );
 
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual([]);
-  });
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual([]);
+    },
+  );
 
   it("rejects unauthenticated requests", async () => {
     mockAnonymousSession();
@@ -167,6 +167,6 @@ describe("API integration: workspace invite candidates", () => {
     const response = await app.request(
       `/api/workspace/${target.workspace.id}/invite-candidates`,
     );
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(404);
   });
 });

@@ -19,7 +19,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import type { TaskToImport } from "@/fetchers/task/import-tasks";
+import getColumns from "@/fetchers/column/get-columns";
 import type { ImportTasksFromTextResponse } from "@/fetchers/task/import-tasks-from-text";
 import useImportTasks from "@/hooks/mutations/task/use-import-tasks";
 import useImportTasksFromText from "@/hooks/mutations/task/use-import-tasks-from-text";
@@ -52,15 +52,16 @@ export default function AiTaskImportButton() {
       return;
     }
 
+    const loadingId = toast.loading("Analyzing notes...");
     try {
-      const loadingId = toast.loading("Analyzing notes...");
       const result = await analyzeNotes(notes);
-      toast.dismiss(loadingId);
       setPlan(result);
       setSelectedProjectId(result.projectId);
     } catch (error) {
       toast.error("Analysis failed. Check Gemini config or input text.");
       console.error(error);
+    } finally {
+      toast.dismiss(loadingId);
     }
   };
 
@@ -82,12 +83,19 @@ export default function AiTaskImportButton() {
     const workspaceId = selectedProject?.workspaceId ?? plan.workspaceId;
     const projectId = selectedProject?.projectId ?? plan.projectId;
 
+    const loadingId = toast.loading("Importing tasks...");
     try {
-      const loadingId = toast.loading("Importing tasks...");
-      const result = await importTasksMutation({
-        projectId,
-        tasks: plan.tasks as TaskToImport[],
-      });
+      const columns = await getColumns(projectId);
+      const valid = new Set(columns.map(({ slug }) => slug));
+      const defaultStatus =
+        columns.find(({ slug }) => slug === "to-do")?.slug ?? columns[0]?.slug;
+      const tasks = plan.tasks.map((task) => ({
+        ...task,
+        status: valid.has(task.status)
+          ? task.status
+          : (defaultStatus ?? task.status),
+      }));
+      const result = await importTasksMutation({ projectId, tasks });
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: ["project", projectId],
@@ -96,7 +104,6 @@ export default function AiTaskImportButton() {
           queryKey: ["my-assigned-tasks"],
         }),
       ]);
-      toast.dismiss(loadingId);
       toast.success(`${result.results.successful} task(s) imported`);
 
       if (result.results.failed > 0) {
@@ -116,9 +123,11 @@ export default function AiTaskImportButton() {
         },
       });
     } catch (error) {
-      importingRef.current = false;
       toast.error("Import failed. Check Gemini config or input text.");
       console.error(error);
+    } finally {
+      importingRef.current = false;
+      toast.dismiss(loadingId);
     }
   };
 

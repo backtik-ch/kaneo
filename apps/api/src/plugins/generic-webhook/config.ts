@@ -1,82 +1,10 @@
-import { lookup } from "node:dns/promises";
-import net from "node:net";
 import * as v from "valibot";
-
-function isDisallowedIpv4(ip: string): boolean {
-  const parts = ip.split(".").map((part) => Number.parseInt(part, 10));
-  if (parts.length !== 4 || parts.some(Number.isNaN)) {
-    return true;
-  }
-
-  const [a, b] = parts;
-
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168)
-  );
-}
-
-function isDisallowedIpv6(ip: string): boolean {
-  const normalized = ip.toLowerCase();
-
-  return (
-    normalized === "::" ||
-    normalized === "::1" ||
-    normalized.startsWith("fe8") ||
-    normalized.startsWith("fe9") ||
-    normalized.startsWith("fea") ||
-    normalized.startsWith("feb") ||
-    normalized.startsWith("fc") ||
-    normalized.startsWith("fd")
-  );
-}
-
-function isDisallowedAddress(address: string): boolean {
-  if (address === "localhost") {
-    return true;
-  }
-
-  const version = net.isIP(address);
-  if (version === 4) {
-    return isDisallowedIpv4(address);
-  }
-
-  if (version === 6) {
-    return isDisallowedIpv6(address);
-  }
-
-  return false;
-}
+import { assertPublicDestination } from "../../utils/assert-public-destination";
 
 export async function assertPublicWebhookDestination(
   webhookUrl: string,
 ): Promise<void> {
-  const url = new URL(webhookUrl);
-
-  if (!["http:", "https:"].includes(url.protocol)) {
-    throw new Error("Generic webhook URL must use http or https");
-  }
-
-  if (isDisallowedAddress(url.hostname)) {
-    throw new Error(
-      "Generic webhook destination resolves to a non-routable address",
-    );
-  }
-
-  const addresses = await lookup(url.hostname, { all: true, verbatim: true });
-  if (addresses.length === 0) {
-    throw new Error("Generic webhook destination could not be resolved");
-  }
-
-  if (addresses.some((entry) => isDisallowedAddress(entry.address))) {
-    throw new Error(
-      "Generic webhook destination resolves to a non-routable address",
-    );
-  }
+  await assertPublicDestination(webhookUrl, "Generic webhook");
 }
 
 export const genericWebhookEventKeys = [
@@ -86,6 +14,12 @@ export const genericWebhookEventKeys = [
   "taskTitleChanged",
   "taskDescriptionChanged",
   "taskCommentCreated",
+  "taskDeleted",
+  "taskMoved",
+  "taskDueDateChanged",
+  "taskAssigneeChanged",
+  "taskUnassigned",
+  "dueDateReminder",
 ] as const;
 
 export type GenericWebhookEventKey = (typeof genericWebhookEventKeys)[number];
@@ -124,7 +58,16 @@ export const genericWebhookConfigSchema = v.object({
       taskTitleChanged: v.optional(v.boolean()),
       taskDescriptionChanged: v.optional(v.boolean()),
       taskCommentCreated: v.optional(v.boolean()),
+      taskDeleted: v.optional(v.boolean()),
+      taskMoved: v.optional(v.boolean()),
+      taskDueDateChanged: v.optional(v.boolean()),
+      taskAssigneeChanged: v.optional(v.boolean()),
+      taskUnassigned: v.optional(v.boolean()),
+      dueDateReminder: v.optional(v.boolean()),
     }),
+  ),
+  dueDateReminderLeadTimeMinutes: v.optional(
+    v.pipe(v.number(), v.integer(), v.minValue(5), v.maxValue(43_200)),
   ),
 });
 
@@ -142,6 +85,12 @@ export const defaultGenericWebhookEvents: Record<
   taskTitleChanged: false,
   taskDescriptionChanged: false,
   taskCommentCreated: true,
+  taskDeleted: false,
+  taskMoved: false,
+  taskDueDateChanged: false,
+  taskAssigneeChanged: false,
+  taskUnassigned: false,
+  dueDateReminder: false,
 };
 
 export function normalizeGenericWebhookConfig(
@@ -161,9 +110,11 @@ export function normalizeGenericWebhookConfig(
           failureCount: config.health.failureCount ?? 0,
         }
       : undefined,
+    dueDateReminderLeadTimeMinutes:
+      config.dueDateReminderLeadTimeMinutes ?? 1440,
     events: {
       ...defaultGenericWebhookEvents,
-      ...(config.events ?? {}),
+      ...config.events,
     },
   };
 }

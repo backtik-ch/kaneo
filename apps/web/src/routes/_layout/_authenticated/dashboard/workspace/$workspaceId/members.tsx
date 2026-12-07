@@ -8,7 +8,7 @@ import InviteTeamMemberModal from "@/components/team/invite-team-member-modal";
 import MembersTable from "@/components/team/members-table";
 import { Button } from "@/components/ui/button";
 import useGetFullWorkspace from "@/hooks/queries/workspace/use-get-full-workspace";
-import useGetWorkspaceMemberRole from "@/hooks/queries/workspace-users/use-get-workspace-member-role";
+import { useWorkspacePermission } from "@/hooks/use-workspace-permission";
 
 export const Route = createFileRoute(
   "/_layout/_authenticated/dashboard/workspace/$workspaceId/members",
@@ -20,14 +20,9 @@ function RouteComponent() {
   const { t } = useTranslation();
   const { workspaceId } = Route.useParams();
   const { data: workspace } = useGetFullWorkspace({ workspaceId });
-  const { data: memberRole } = useGetWorkspaceMemberRole(workspaceId);
-
-  const [isInviteTeamMemberModalOpen, setIsInviteTeamMemberModalOpen] =
-    useState(false);
-
-  const users = workspace?.members;
-  const userInvitations = workspace?.invitations;
-  const canInvite = memberRole === "admin" || memberRole === "owner";
+  const { canInviteUsers } = useWorkspacePermission();
+  const canInvite = Boolean(canInviteUsers());
+  const [isInviteOpen, setIsInviteOpen] = useState(false);
 
   return (
     <>
@@ -35,27 +30,29 @@ function RouteComponent() {
       <WorkspaceLayout
         title={t("team:members.pageTitle")}
         headerActions={
-          canInvite && (
+          canInvite ? (
             <Button
-              onClick={() => setIsInviteTeamMemberModalOpen(true)}
               variant="outline"
               size="xs"
-              className="gap-1 w-full md:w-auto"
+              onClick={() => setIsInviteOpen(true)}
+              className="gap-1"
             >
               <UserPlus className="w-3 h-3" />
               {t("team:members.inviteMember")}
             </Button>
-          )
+          ) : null
         }
       >
-        <MembersTable users={users ?? []} invitations={userInvitations ?? []} />
+        <MembersTable
+          workspaceId={workspaceId}
+          users={workspace?.members ?? []}
+          invitations={workspace?.invitations ?? []}
+        />
 
-        {canInvite && (
-          <InviteTeamMemberModal
-            open={isInviteTeamMemberModalOpen}
-            onClose={() => setIsInviteTeamMemberModalOpen(false)}
-          />
-        )}
+        <InviteTeamMemberModal
+          open={isInviteOpen}
+          onClose={() => setIsInviteOpen(false)}
+        />
       </WorkspaceLayout>
     </>
   );

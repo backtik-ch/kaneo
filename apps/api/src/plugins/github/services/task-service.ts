@@ -1,12 +1,18 @@
 import type { InferSelectModel } from "drizzle-orm";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import db from "../../../database";
 import {
   columnTable,
+  externalLinkTable,
   integrationTable,
   projectTable,
   taskTable,
 } from "../../../database/schema";
+import { type GitHubConfig, hasVerifiedGitHubBinding } from "../config";
+import { extractTaskLinks } from "../utils/task-references";
+
+import type { IntegrationDatabase } from "./integration-task-scope";
+import { activeIntegrationCondition } from "../../active-integration-condition";
 
 export type TaskRow = InferSelectModel<typeof taskTable>;
 
@@ -16,8 +22,12 @@ export type UpdateTaskStatusResult =
 
 const NON_COLUMN_STATUSES = new Set(["planned", "archived"]);
 
-export async function findTaskByNumber(projectId: string, taskNumber: number) {
-  return db.query.taskTable.findFirst({
+export async function findTaskByNumber(
+  projectId: string,
+  taskNumber: number,
+  database: Pick<typeof db, "query"> = db,
+) {
+  return database.query.taskTable.findFirst({
     where: and(
       eq(taskTable.projectId, projectId),
       eq(taskTable.number, taskNumber),
@@ -25,8 +35,28 @@ export async function findTaskByNumber(projectId: string, taskNumber: number) {
   });
 }
 
-export async function findTaskById(taskId: string) {
-  return db.query.taskTable.findFirst({
+export async function findTaskByLink(
+  projectId: string,
+  texts: (string | null | undefined)[],
+  database: Pick<typeof db, "query"> = db,
+) {
+  const links = extractTaskLinks(...texts);
+  const link = links.length === 1 ? links[0] : undefined;
+  if (link?.projectId !== projectId) return;
+
+  return database.query.taskTable.findFirst({
+    where: and(
+      eq(taskTable.projectId, projectId),
+      eq(taskTable.id, link.taskId),
+    ),
+  });
+}
+
+export async function findTaskById(
+  taskId: string,
+  database: Pick<typeof db, "query"> = db,
+) {
+  return database.query.taskTable.findFirst({
     where: eq(taskTable.id, taskId),
   });
 }
@@ -34,8 +64,9 @@ export async function findTaskById(taskId: string) {
 export async function updateTaskStatus(
   taskId: string,
   newStatus: string,
+  database: IntegrationDatabase = db,
 ): Promise<UpdateTaskStatusResult> {
-  const task = await db.query.taskTable.findFirst({
+  const task = await database.query.taskTable.findFirst({
     where: eq(taskTable.id, taskId),
   });
 
@@ -45,7 +76,7 @@ export async function updateTaskStatus(
 
   let columnId: string | null = null;
 
-  const column = await db.query.columnTable.findFirst({
+  const column = await database.query.columnTable.findFirst({
     where: and(
       eq(columnTable.projectId, task.projectId),
       eq(columnTable.slug, newStatus),
@@ -61,14 +92,13 @@ export async function updateTaskStatus(
     return { applied: false };
   }
 
-  await db
+  const [after] = await database
     .update(taskTable)
     .set({ status: newStatus, columnId })
-    .where(eq(taskTable.id, taskId));
-
-  const after = await db.query.taskTable.findFirst({
-    where: eq(taskTable.id, taskId),
-  });
+    .where(
+      and(eq(taskTable.id, taskId), eq(taskTable.projectId, task.projectId)),
+    )
+    .returning();
 
   if (!after) {
     return { applied: false };
@@ -77,13 +107,16 @@ export async function updateTaskStatus(
   return { applied: true, before: task, after };
 }
 
-export async function isTaskInFinalState(task: {
-  projectId: string;
-  status: string;
-  columnId: string | null;
-}): Promise<boolean> {
+export async function isTaskInFinalState(
+  task: {
+    projectId: string;
+    status: string;
+    columnId: string | null;
+  },
+  database: Pick<typeof db, "query"> = db,
+): Promise<boolean> {
   if (task.columnId) {
-    const columnById = await db.query.columnTable.findFirst({
+    const columnById = await database.query.columnTable.findFirst({
       where: and(
         eq(columnTable.id, task.columnId),
         eq(columnTable.projectId, task.projectId),
@@ -95,7 +128,7 @@ export async function isTaskInFinalState(task: {
     }
   }
 
-  const columnByStatus = await db.query.columnTable.findFirst({
+  const columnByStatus = await database.query.columnTable.findFirst({
     where: and(
       eq(columnTable.projectId, task.projectId),
       eq(columnTable.slug, task.status),
@@ -118,66 +151,94 @@ export async function getIntegrationWithProject(integrationId: string) {
   });
 }
 
-export async function findIntegrationByRepo(owner: string, repo: string) {
-  const integrations = await findAllIntegrationsByRepo(owner, repo);
-  return integrations[0] || null;
-}
+export type GitHubWebhookSource = {
+  installation?: { id: number };
+  repository: { id: number };
+  issue?: { number: number };
+  pull_request?: { number: number };
+};
 
-export async function findAllIntegrationsByRepo(owner: string, repo: string) {
-  const integrations = await db.query.integrationTable.findMany({
+export async function findAllIntegrationsByRepo(
+  source: GitHubWebhookSource,
+  allWorkspaceProjects = false,
+) {
+  const installationId = source.installation?.id;
+  const repositoryId = source.repository.id;
+  if (
+    !Number.isSafeInteger(installationId) ||
+    !Number.isSafeInteger(repositoryId)
+  )
+    return [];
+  const rows = await db.query.integrationTable.findMany({
     where: and(
       eq(integrationTable.type, "github"),
-      eq(integrationTable.isActive, true),
+      activeIntegrationCondition(),
     ),
-    with: {
-      project: true,
-    },
+    with: { project: true },
   });
-
-  return integrations.filter((integration) => {
+  const matches = rows.filter((integration) => {
     try {
-      const config = JSON.parse(integration.config);
-      return config.repositoryOwner === owner && config.repositoryName === repo;
+      const config = JSON.parse(integration.config) as GitHubConfig;
+      return (
+        hasVerifiedGitHubBinding(config) &&
+        config.installationId === installationId &&
+        config.repositoryId === repositoryId
+      );
     } catch {
       return false;
     }
   });
-}
-
-export async function findTaskByBranchInWorkspace(
-  workspaceId: string,
-  branchName: string,
-  config: import("../config").GitHubConfig,
-  extractTaskNumberFromBranch: (
-    branchName: string,
-    cfg: import("../config").GitHubConfig,
-    projectSlug: string,
-  ) => number | null,
-) {
-  const projects = await db.query.projectTable.findMany({
-    where: eq(projectTable.workspaceId, workspaceId),
-  });
-
-  for (const project of projects) {
-    const taskNumber = extractTaskNumberFromBranch(
-      branchName,
-      config,
-      project.slug,
-    );
-    if (!taskNumber) {
-      continue;
-    }
-
-    const task = await findTaskByNumber(project.id, taskNumber);
-    if (task) {
-      return {
-        task,
+  const scoped = await Promise.all(
+    matches.map(async (integration) => {
+      const workspaceId = integration.workspaceId;
+      const defaultProject =
+        integration.project &&
+        (!workspaceId || integration.project.workspaceId === workspaceId)
+          ? integration.project
+          : null;
+      const candidate = (project: typeof projectTable.$inferSelect) => ({
+        ...integration,
+        project,
         projectId: project.id,
-        projectSlug: project.slug,
-        taskNumber,
-      };
-    }
-  }
+        defaultProjectId: defaultProject?.id,
+      });
+      if (!workspaceId)
+        return defaultProject ? [candidate(defaultProject)] : [];
+      if (allWorkspaceProjects) {
+        const projects = await db.query.projectTable.findMany({
+          where: and(
+            eq(projectTable.workspaceId, workspaceId),
+            isNull(projectTable.archivedAt),
+          ),
+        });
+        return projects.map(candidate);
+      }
 
-  return null;
+      // A linked issue/PR follows its task. A new issue uses the default project.
+      const linkedNumber = source.issue?.number ?? source.pull_request?.number;
+      if (linkedNumber !== undefined) {
+        const [link] = await db
+          .select({ project: projectTable })
+          .from(externalLinkTable)
+          .innerJoin(taskTable, eq(taskTable.id, externalLinkTable.taskId))
+          .innerJoin(projectTable, eq(projectTable.id, taskTable.projectId))
+          .where(
+            and(
+              eq(externalLinkTable.integrationId, integration.id),
+              eq(
+                externalLinkTable.resourceType,
+                source.issue ? "issue" : "pull_request",
+              ),
+              eq(externalLinkTable.externalId, String(linkedNumber)),
+              eq(projectTable.workspaceId, workspaceId),
+              isNull(projectTable.archivedAt),
+            ),
+          )
+          .limit(1);
+        if (link) return [candidate(link.project)];
+      }
+      return defaultProject ? [candidate(defaultProject)] : [];
+    }),
+  );
+  return scoped.flat();
 }

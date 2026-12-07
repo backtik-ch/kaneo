@@ -1,7 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { Github } from "lucide-react";
+import { GithubIcon } from "@/components/icons/github-icon";
 import PageTitle from "@/components/page-title";
-import { GitHubIntegrationSettings } from "@/components/project/github-integration-settings";
+import { WorkspaceGithubSettings } from "@/components/project/github-integration/workspace-github-settings";
+import { useWorkspacePermission } from "@/hooks/use-workspace-permission";
 import useActiveWorkspace from "@/hooks/queries/workspace/use-active-workspace";
 
 export const Route = createFileRoute(
@@ -13,7 +14,8 @@ export const Route = createFileRoute(
 function RouteComponent() {
   const { data: workspace } = useActiveWorkspace();
 
-  if (!workspace) {
+  const { canManageSettings } = useWorkspacePermission();
+  if (!workspace || !canManageSettings()) {
     return null;
   }
 
@@ -32,7 +34,7 @@ function RouteComponent() {
           <div className="rounded-xl border border-border bg-background">
             <div className="flex items-start gap-3 border-b border-border px-4 py-4">
               <div className="mt-0.5 text-muted-foreground">
-                <Github className="size-4" />
+                <GithubIcon className="size-4" />
               </div>
               <div className="min-w-0">
                 <h2 className="text-md font-medium">GitHub</h2>
@@ -42,7 +44,7 @@ function RouteComponent() {
               </div>
             </div>
             <div className="p-4">
-              <GitHubIntegrationSettings workspaceId={workspace.id} />
+              <WorkspaceGithubSettings workspaceId={workspace.id} />
             </div>
           </div>
         </div>

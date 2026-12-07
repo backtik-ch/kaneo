@@ -1,4 +1,7 @@
-import { mergeAttributes, Node } from "@tiptap/core";
+import {
+  AttachmentCard as AttachmentCardNode,
+  isValidUrl,
+} from "@kaneo/editor";
 import type { NodeViewProps } from "@tiptap/react";
 import { NodeViewWrapper, ReactNodeViewRenderer } from "@tiptap/react";
 import { FileText } from "lucide-react";
@@ -13,7 +16,8 @@ function formatBytes(size: number) {
 }
 
 function AttachmentCardView({ node }: NodeViewProps) {
-  const url = String(node.attrs.url || "");
+  const rawUrl = String(node.attrs.url || "");
+  const url = isValidUrl(rawUrl) ? rawUrl : "";
   const filename = String(node.attrs.filename || "Attachment");
   const mimeType = String(node.attrs.mimeType || "");
   const size = Number(node.attrs.size || 0);
@@ -21,7 +25,7 @@ function AttachmentCardView({ node }: NodeViewProps) {
   return (
     <NodeViewWrapper as="span" className="kaneo-attachment-node">
       <a
-        href={url}
+        href={url || undefined}
         target="_blank"
         rel="noopener noreferrer"
         className="kaneo-attachment-card"
@@ -42,66 +46,8 @@ function AttachmentCardView({ node }: NodeViewProps) {
   );
 }
 
-export const AttachmentCard = Node.create({
-  name: "attachmentCard",
-  group: "inline",
-  inline: true,
-  atom: true,
-  selectable: false,
-
-  addAttributes() {
-    return {
-      url: { default: "" },
-      filename: { default: "" },
-      mimeType: { default: "" },
-      size: { default: 0 },
-    };
-  },
-
-  parseHTML() {
-    return [
-      { tag: "kaneo-attachment[url]" },
-      { tag: "span[data-type='attachment-card'][data-url]" },
-    ];
-  },
-
-  renderHTML({ HTMLAttributes }) {
-    return [
-      "kaneo-attachment",
-      mergeAttributes(HTMLAttributes, {
-        "data-type": "attachment-card",
-        "data-url": HTMLAttributes.url,
-        "data-filename": HTMLAttributes.filename,
-        "data-mime-type": HTMLAttributes.mimeType,
-        "data-size": HTMLAttributes.size,
-        url: HTMLAttributes.url,
-      }),
-    ];
-  },
-
+export const AttachmentCard = AttachmentCardNode.extend({
   addNodeView() {
     return ReactNodeViewRenderer(AttachmentCardView);
-  },
-
-  renderMarkdown(
-    node: {
-      attrs?: {
-        url?: string;
-        filename?: string;
-        mimeType?: string;
-        size?: number;
-      };
-    },
-    _helpers: unknown,
-    _context: unknown,
-  ) {
-    const url = String(node.attrs?.url || "");
-    const filename = String(node.attrs?.filename || "");
-    const mimeType = String(node.attrs?.mimeType || "");
-    const size = Number(node.attrs?.size || 0);
-
-    if (!url) return "";
-
-    return `\n<kaneo-attachment url="${url}" filename="${filename}" mime-type="${mimeType}" size="${size}" />\n`;
   },
 });

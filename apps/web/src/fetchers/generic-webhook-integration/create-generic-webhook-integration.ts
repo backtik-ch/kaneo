@@ -1,4 +1,5 @@
 import { getApiUrl } from "@/fetchers/get-api-url";
+import { HttpError } from "@/lib/http-error";
 import type { GenericWebhookIntegration } from "./get-generic-webhook-integration";
 
 export type CreateGenericWebhookIntegrationRequest = {
@@ -11,7 +12,14 @@ export type CreateGenericWebhookIntegrationRequest = {
     taskTitleChanged?: boolean;
     taskDescriptionChanged?: boolean;
     taskCommentCreated?: boolean;
+    taskDeleted?: boolean;
+    taskMoved?: boolean;
+    taskDueDateChanged?: boolean;
+    taskAssigneeChanged?: boolean;
+    taskUnassigned?: boolean;
+    dueDateReminder?: boolean;
   };
+  dueDateReminderLeadTimeMinutes?: number;
 };
 
 async function createGenericWebhookIntegration(
@@ -31,8 +39,7 @@ async function createGenericWebhookIntegration(
   );
 
   if (!response.ok) {
-    const error = await response.text();
-    throw new Error(error);
+    throw await HttpError.fromResponse(response);
   }
 
   return (await response.json()) as GenericWebhookIntegration;

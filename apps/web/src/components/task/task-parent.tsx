@@ -5,6 +5,8 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import useDeleteTaskRelation from "@/hooks/mutations/task-relation/use-delete-task-relation";
 import useGetTaskRelations from "@/hooks/queries/task-relation/use-get-task-relations";
+import useGetProject from "@/hooks/queries/project/use-get-project";
+import { useWorkspacePermission } from "@/hooks/use-workspace-permission";
 import { toast } from "@/lib/toast";
 import TaskHierarchyPicker from "./task-hierarchy-picker";
 
@@ -27,6 +29,12 @@ export default function TaskParent({
       relation.relationType === "subtask" && relation.targetTaskId === taskId,
   );
   const parentTask = parent?.sourceTask;
+  const { data: parentProject } = useGetProject({
+    id: parentTask?.projectId ?? "",
+    workspaceId,
+  });
+  const canEdit = useWorkspacePermission().canUpdateTasks();
+  if (!parentTask && !canEdit) return null;
   const detach = async () => {
     if (!parent) return;
     try {
@@ -47,7 +55,7 @@ export default function TaskParent({
                 to: "/dashboard/workspace/$workspaceId/project/$projectId/task/$taskId",
                 params: {
                   workspaceId,
-                  projectId,
+                  projectId: parentTask.projectId,
                   taskId: parentTask.id,
                 },
               })
@@ -55,18 +63,25 @@ export default function TaskParent({
           >
             <ArrowUpRight className="size-3" />
             {t("tasks:detail.subtaskOf")}{" "}
-            <span className="font-medium">{parentTask.title}</span>
+            {parentProject?.slug && parentTask.number != null && (
+              <span className="shrink-0 font-mono">
+                {parentProject.slug}-{parentTask.number}
+              </span>
+            )}
+            <span className="truncate font-medium">{parentTask.title}</span>
           </button>
-          <Button
-            size="xs"
-            variant="ghost"
-            aria-label={t("tasks:hierarchy.removeParent")}
-            title={t("tasks:hierarchy.removeParent")}
-            disabled={remove.isPending}
-            onClick={() => void detach()}
-          >
-            <Unlink className="size-3" />
-          </Button>
+          {canEdit && (
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label={t("tasks:hierarchy.removeParent")}
+              title={t("tasks:hierarchy.removeParent")}
+              disabled={remove.isPending}
+              onClick={() => void detach()}
+            >
+              <Unlink className="size-3" />
+            </Button>
+          )}
         </>
       ) : (
         <Button

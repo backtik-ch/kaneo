@@ -10,6 +10,7 @@ export type WorkspaceGithubIntegration = {
   branchPattern?: string;
   commentTaskLinkOnGitHubIssue?: boolean;
   isActive: boolean | null;
+  requiresVerification: boolean;
   createdAt: string;
   updatedAt: string;
 };

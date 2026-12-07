@@ -1,31 +1,30 @@
-import { addWeeks, endOfWeek, isWithinInterval, startOfWeek } from "date-fns";
 import { useEffect, useState } from "react";
 import { useUserPreferencesStore } from "@/store/user-preferences";
 import type { ProjectWithTasks } from "@/types/project";
 import type Task from "@/types/task";
+import { taskMatchesFilters } from "@/lib/task-filters/task-matches-filters";
 
 export type BoardFilters = {
   status: string[] | null;
   priority: string[] | null;
   assignee: string[] | null;
   dueDate: string[] | null;
+  startDate?: string[] | null;
   labels: string[] | null;
-  showSubtasks: boolean;
+  customFields: Record<string, string[]> | null;
+  negated?: string[] | null;
 };
 
-export const DUE_DATE_FILTER_VALUES = {
-  dueNextWeek: "dueNextWeek",
-  dueThisWeek: "dueThisWeek",
-  noDueDate: "noDueDate",
-} as const;
+export { DUE_DATE_FILTER_VALUES } from "@/lib/task-filters/due-date-filter-values";
 
 const DEFAULT_FILTERS: BoardFilters = {
   status: null,
   priority: null,
   assignee: null,
   dueDate: null,
+  startDate: null,
   labels: null,
-  showSubtasks: true,
+  customFields: null,
 };
 
 const FILTER_KEYS: Array<keyof BoardFilters> = [
@@ -33,8 +32,9 @@ const FILTER_KEYS: Array<keyof BoardFilters> = [
   "priority",
   "assignee",
   "dueDate",
+  "startDate",
   "labels",
-  "showSubtasks",
+  "customFields",
 ];
 
 function normalizeFilters(raw: unknown): BoardFilters {
@@ -46,12 +46,17 @@ function normalizeFilters(raw: unknown): BoardFilters {
   const normalized = { ...DEFAULT_FILTERS };
 
   for (const key of FILTER_KEYS) {
+    if (key === "customFields") {
+      const value = candidate.customFields;
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        normalized.customFields = value as Record<string, string[]>;
+      }
+      continue;
+    }
     const value = candidate[key];
     if (Array.isArray(value)) {
       const values = value.filter((v): v is string => typeof v === "string");
       normalized[key] = values.length > 0 ? values : null;
-    } else if (key === "showSubtasks" && typeof value === "boolean") {
-      normalized.showSubtasks = value;
     }
   }
 
@@ -85,85 +90,21 @@ export function useTaskFilters(
 
   useEffect(() => {
     if (!storageKey || typeof window === "undefined") return;
-    window.localStorage.setItem(storageKey, JSON.stringify(filters));
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(filters));
+    } catch {
+      // Storage may be unavailable or full; keep filters working in memory.
+    }
   }, [filters, storageKey]);
 
   const filterTasks = (tasks: Task[]): Task[] => {
-    return tasks.filter((task) => {
-      if (!filters.showSubtasks && task.parentTask) {
-        return false;
-      }
-
-      if (
-        filters.status &&
-        filters.status.length > 0 &&
-        !filters.status.includes(task.status)
-      ) {
-        return false;
-      }
-
-      if (
-        filters.priority &&
-        filters.priority.length > 0 &&
-        !filters.priority.includes(task.priority ?? "")
-      ) {
-        return false;
-      }
-
-      if (
-        filters.assignee &&
-        filters.assignee.length > 0 &&
-        !filters.assignee.includes(task.userId ?? "")
-      ) {
-        return false;
-      }
-
-      if (filters.dueDate && filters.dueDate.length > 0) {
-        const today = new Date();
-        const taskDate = task.dueDate ? new Date(task.dueDate) : null;
-
-        const matchesAnyDueDate = filters.dueDate.some((dueDateFilter) => {
-          if (dueDateFilter === DUE_DATE_FILTER_VALUES.noDueDate) {
-            return !task.dueDate;
-          }
-
-          if (!taskDate) {
-            return false;
-          }
-
-          switch (dueDateFilter) {
-            case DUE_DATE_FILTER_VALUES.dueThisWeek: {
-              const weekStart = startOfWeek(today, { weekStartsOn });
-              const weekEnd = endOfWeek(today, { weekStartsOn });
-              return isWithinInterval(taskDate, {
-                start: weekStart,
-                end: weekEnd,
-              });
-            }
-            case DUE_DATE_FILTER_VALUES.dueNextWeek: {
-              const nextWeekStart = startOfWeek(addWeeks(today, 1), {
-                weekStartsOn,
-              });
-              const nextWeekEnd = endOfWeek(addWeeks(today, 1), {
-                weekStartsOn,
-              });
-              return isWithinInterval(taskDate, {
-                start: nextWeekStart,
-                end: nextWeekEnd,
-              });
-            }
-            default:
-              return false;
-          }
-        });
-
-        if (!matchesAnyDueDate) {
-          return false;
-        }
-      }
-
-      return true;
-    });
+    return tasks.filter((task) =>
+      taskMatchesFilters(task, filters, {
+        today: new Date(),
+        weekStartsOn,
+        getCustomFieldValues: () => task.customFieldValues ?? [],
+      }),
+    );
   };
 
   const filteredProject = project
@@ -177,8 +118,8 @@ export function useTaskFilters(
       }
     : null;
 
-  const hasActiveFilters = Object.entries(filters).some(([key, filter]) =>
-    key === "showSubtasks" ? filter === false : filter !== null,
+  const hasActiveFilters = Object.values(filters).some(
+    (filter) => filter !== null,
   );
 
   const clearFilters = () => {
@@ -209,11 +150,29 @@ export function useTaskFilters(
     });
   };
 
+  const updateCustomFieldFilter = (fieldId: string, value: string) => {
+    setFilters((prev) => {
+      const current = prev.customFields ?? {};
+      const existing = current[fieldId] ?? [];
+      const isSelected = existing.includes(value);
+      const next = isSelected
+        ? existing.filter((v) => v !== value)
+        : [...existing, value];
+      const updated = { ...current, [fieldId]: next };
+      if (updated[fieldId].length === 0) delete updated[fieldId];
+      return {
+        ...prev,
+        customFields: Object.keys(updated).length > 0 ? updated : null,
+      };
+    });
+  };
+
   return {
     filters,
     setFilters,
     updateFilter,
     updateLabelFilter,
+    updateCustomFieldFilter,
     filteredProject,
     hasActiveFilters,
     clearFilters,

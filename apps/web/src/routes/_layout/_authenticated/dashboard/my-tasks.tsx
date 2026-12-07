@@ -527,7 +527,9 @@ function RouteComponent() {
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Select
                     value={workspaceFilter}
-                    onValueChange={(value) => setWorkspaceFilter(value)}
+                    onValueChange={(value) =>
+                      setWorkspaceFilter(value ?? "all")
+                    }
                   >
                     <SelectTrigger
                       size="sm"
@@ -551,7 +553,7 @@ function RouteComponent() {
 
                   <Select
                     value={projectFilter}
-                    onValueChange={(value) => setProjectFilter(value)}
+                    onValueChange={(value) => setProjectFilter(value ?? "all")}
                   >
                     <SelectTrigger
                       size="sm"
@@ -576,7 +578,7 @@ function RouteComponent() {
 
                   <Select
                     value={priorityFilter}
-                    onValueChange={(value) => setPriorityFilter(value)}
+                    onValueChange={(value) => setPriorityFilter(value ?? "all")}
                   >
                     <SelectTrigger
                       size="sm"

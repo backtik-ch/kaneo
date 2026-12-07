@@ -1,4 +1,5 @@
 import { getApiUrl } from "@/fetchers/get-api-url";
+import { HttpError } from "@/lib/http-error";
 import type { NotificationPreferences } from "./get-notification-preferences";
 
 export type UpdateNotificationPreferencesRequest = {
@@ -13,6 +14,11 @@ export type UpdateNotificationPreferencesRequest = {
   webhookEnabled?: boolean;
   webhookUrl?: string | null;
   webhookSecret?: string | null;
+  taskAssignmentEnabled?: boolean;
+  taskCommentEnabled?: boolean;
+  taskStatusChangeEnabled?: boolean;
+  dueDateReminderEnabled?: boolean;
+  dueDateReminderLeadTimeMinutes?: number;
 };
 
 async function updateNotificationPreferences(
@@ -28,8 +34,7 @@ async function updateNotificationPreferences(
   });
 
   if (!response.ok) {
-    const error = await response.text();
-    throw new Error(error);
+    throw await HttpError.fromResponse(response);
   }
 
   return (await response.json()) as NotificationPreferences;

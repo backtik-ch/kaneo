@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createId } from "@paralleldrive/cuid2";
+import { and, eq, gt } from "drizzle-orm";
 import db from "../database";
-import { sessionTable } from "../database/schema";
+import { sessionTable, userTable } from "../database/schema";
+import { notBannedCondition } from "../utils/user-ban";
+import { consumeState, getState, putState } from "./oauth-store";
 
 type RegisteredClient = {
   clientId: string;
@@ -13,45 +16,87 @@ type RegisteredClient = {
 type AuthCode = {
   clientId: string;
   userId: string;
+  sessionId: string;
   codeChallenge: string;
   redirectUri: string;
-  expiresAt: number;
 };
 
-const clients = new Map<string, RegisteredClient>();
-const codes = new Map<string, AuthCode>();
+export type AuthorizationRequest = {
+  clientId: string;
+  codeChallenge: string;
+  redirectUri: string;
+  state?: string;
+};
 
-export function getClient(clientId: string): RegisteredClient | undefined {
-  return clients.get(clientId);
+// Clients re-register on invalid_client, so the TTL only bounds table growth.
+const clientTtlMs = 30 * 24 * 60 * 60 * 1000;
+const codeTtlMs = 5 * 60 * 1000;
+const requestTtlMs = 10 * 60 * 1000;
+
+export async function getClient(
+  clientId: string,
+): Promise<RegisteredClient | null> {
+  return getState<RegisteredClient>("client", clientId);
 }
 
-export function registerClient(params: {
+export async function registerClient(params: {
   redirectUris: string[];
   clientName?: string;
-}): RegisteredClient {
+}): Promise<RegisteredClient> {
   const clientId = randomUUID();
   const client: RegisteredClient = {
     clientId,
-    redirectUris: params.redirectUris,
+    redirectUris: [...params.redirectUris],
     clientName: params.clientName,
     issuedAt: Math.floor(Date.now() / 1000),
   };
-  clients.set(clientId, client);
+  await putState(
+    "client",
+    clientId,
+    client,
+    new Date(Date.now() + clientTtlMs),
+  );
   return client;
 }
 
-export function createAuthCode(params: {
-  clientId: string;
-  userId: string;
-  codeChallenge: string;
-  redirectUri: string;
-}): string {
+export async function createAuthCode(
+  params: AuthCode,
+  requestId?: string,
+): Promise<string> {
   const code = randomUUID();
-  codes.set(code, {
-    ...params,
-    expiresAt: Date.now() + 5 * 60 * 1000,
-  });
+  await putState(
+    "code",
+    code,
+    params,
+    new Date(Date.now() + codeTtlMs),
+    requestId,
+  );
   return code;
+}
+
+export async function createAuthorizationRequest(
+  params: AuthorizationRequest,
+): Promise<string> {
+  const requestId = randomUUID();
+  await putState(
+    "request",
+    requestId,
+    params,
+    new Date(Date.now() + requestTtlMs),
+  );
+  return requestId;
+}
+
+export async function getAuthorizationRequest(
+  requestId: string,
+): Promise<AuthorizationRequest | null> {
+  return getState<AuthorizationRequest>("request", requestId);
+}
+
+export async function consumeAuthorizationRequest(
+  requestId: string,
+): Promise<AuthorizationRequest | null> {
+  return consumeState<AuthorizationRequest>("request", requestId);
 }
 
 function base64url(buf: Buffer): string {
@@ -69,26 +114,50 @@ export async function exchangeCode(
   codeVerifier: string,
   redirectUri: string,
 ): Promise<{ accessToken: string; expiresIn: number } | null> {
-  const stored = codes.get(code);
+  const stored = await consumeState<AuthCode>("code", code);
   if (!stored) return null;
-  codes.delete(code);
 
   if (stored.clientId !== clientId) return null;
   if (stored.redirectUri !== redirectUri) return null;
-  if (stored.expiresAt < Date.now()) return null;
   if (!verifyPkce(codeVerifier, stored.codeChallenge)) return null;
 
-  const sessionToken = randomUUID();
-  const expiresIn = 30 * 24 * 60 * 60;
+  // Session insertion bypasses Better Auth's hooks. Revoking the approving
+  // session must also retire its outstanding authorization codes.
+  if (!stored.sessionId) return null;
+  return db.transaction(async (tx) => {
+    // Session deletions in the auth adapter lock this user before their
+    // DELETE statement, so revocation cannot miss this transaction's insert.
+    const [user] = await tx
+      .select({ id: userTable.id })
+      .from(userTable)
+      .where(and(eq(userTable.id, stored.userId), notBannedCondition()))
+      .limit(1)
+      .for("update");
+    if (!user) return null;
+    const [approver] = await tx
+      .select({ id: sessionTable.id, expiresAt: sessionTable.expiresAt })
+      .from(sessionTable)
+      .where(
+        and(
+          eq(sessionTable.id, stored.sessionId),
+          eq(sessionTable.userId, stored.userId),
+          gt(sessionTable.expiresAt, new Date()),
+        ),
+      )
+      .limit(1)
+      .for("update");
+    if (!approver || approver.expiresAt <= new Date()) return null;
 
-  await db.insert(sessionTable).values({
-    id: createId(),
-    token: sessionToken,
-    userId: stored.userId,
-    expiresAt: new Date(Date.now() + expiresIn * 1000),
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    const sessionToken = randomUUID();
+    const expiresIn = 30 * 24 * 60 * 60;
+    await tx.insert(sessionTable).values({
+      id: createId(),
+      token: sessionToken,
+      userId: stored.userId,
+      expiresAt: new Date(Date.now() + expiresIn * 1000),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    return { accessToken: sessionToken, expiresIn };
   });
-
-  return { accessToken: sessionToken, expiresIn };
 }

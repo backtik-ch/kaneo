@@ -1,8 +1,14 @@
 import { and, eq, inArray, or } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import db from "../../database";
-import { taskRelationTable, taskTable } from "../../database/schema";
+import {
+  projectTable,
+  taskRelationTable,
+  taskTable,
+} from "../../database/schema";
 import { publishEvent } from "../../events";
+import { assertProjectAccess } from "../../project-access/assert-project-access";
+
 import { lockTaskHierarchy } from "../hierarchy";
 
 async function createTaskRelation({
@@ -10,43 +16,95 @@ async function createTaskRelation({
   targetTaskId,
   relationType,
   userId,
+  workspaceId,
 }: {
   sourceTaskId: string;
   targetTaskId: string;
   relationType: string;
   userId: string;
+  workspaceId: string;
 }) {
   if (sourceTaskId === targetTaskId) {
     throw new HTTPException(400, {
       message: "Cannot create a relation between a task and itself",
     });
   }
-  const sourceTask = await db.query.taskTable.findFirst({
-    where: eq(taskTable.id, sourceTaskId),
-  });
-  if (!sourceTask)
-    throw new HTTPException(404, { message: "Source task not found" });
 
-  const relation = await db.transaction(async (tx) => {
-    if (relationType === "subtask")
-      await lockTaskHierarchy(tx, sourceTask.projectId);
-    const tasks = await tx
-      .select({ id: taskTable.id, projectId: taskTable.projectId })
+  const { relation, sourceTask } = await db.transaction(async (tx) => {
+    const [initialSource] =
+      relationType === "subtask"
+        ? await tx
+            .select({ projectId: taskTable.projectId })
+            .from(taskTable)
+            .where(eq(taskTable.id, sourceTaskId))
+        : [];
+    if (initialSource) await lockTaskHierarchy(tx, initialSource.projectId);
+
+    // Serialize relation creation with project moves before validating either
+    // workspace. A move must see this relation or this request must see the move.
+    await tx
+      .select({ id: projectTable.id })
+      .from(projectTable)
+      .where(
+        inArray(
+          projectTable.id,
+          tx
+            .select({ projectId: taskTable.projectId })
+            .from(taskTable)
+            .where(inArray(taskTable.id, [sourceTaskId, targetTaskId])),
+        ),
+      )
+      .orderBy(projectTable.id)
+      .for("share");
+    const [sourceTask] = await tx
+      .select({
+        id: taskTable.id,
+        projectId: taskTable.projectId,
+        workspaceId: projectTable.workspaceId,
+      })
       .from(taskTable)
-      .where(inArray(taskTable.id, [sourceTaskId, targetTaskId]));
-    const source = tasks.find((task) => task.id === sourceTaskId);
-    const target = tasks.find((task) => task.id === targetTaskId);
-    if (!source)
+      .innerJoin(projectTable, eq(taskTable.projectId, projectTable.id))
+      .where(
+        and(
+          eq(taskTable.id, sourceTaskId),
+          eq(projectTable.workspaceId, workspaceId),
+        ),
+      )
+      .limit(1);
+
+    if (!sourceTask) {
       throw new HTTPException(404, { message: "Source task not found" });
-    if (!target)
+    }
+
+    const [targetTask] = await tx
+      .select({
+        id: taskTable.id,
+        projectId: taskTable.projectId,
+        workspaceId: projectTable.workspaceId,
+      })
+      .from(taskTable)
+      .innerJoin(projectTable, eq(taskTable.projectId, projectTable.id))
+      .where(
+        and(
+          eq(taskTable.id, targetTaskId),
+          eq(projectTable.workspaceId, workspaceId),
+        ),
+      )
+      .limit(1);
+
+    if (!targetTask) {
       throw new HTTPException(404, { message: "Target task not found" });
+    }
+
+    await assertProjectAccess(userId, targetTask.projectId);
+
     if (relationType === "subtask") {
-      if (source.projectId !== sourceTask.projectId) {
+      if (sourceTask.projectId !== initialSource?.projectId) {
         throw new HTTPException(409, {
           message: "Task changed project; reload before linking it",
         });
       }
-      if (source.projectId !== target.projectId) {
+      if (sourceTask.projectId !== targetTask.projectId) {
         throw new HTTPException(400, {
           message: "Parent and child tasks must belong to the same project",
         });
@@ -61,7 +119,7 @@ async function createTaskRelation({
         .where(
           and(
             eq(taskRelationTable.relationType, "subtask"),
-            eq(taskTable.projectId, source.projectId),
+            eq(taskTable.projectId, sourceTask.projectId),
           ),
         );
       if (hierarchy.some((link) => link.targetTaskId === targetTaskId)) {
@@ -85,7 +143,8 @@ async function createTaskRelation({
         ancestor = parents.get(ancestor);
       }
     }
-    const [existing] = await tx
+
+    const existing = await tx
       .select({ id: taskRelationTable.id })
       .from(taskRelationTable)
       .where(
@@ -104,17 +163,29 @@ async function createTaskRelation({
         ),
       )
       .limit(1);
-    if (existing)
-      throw new HTTPException(409, { message: "This relation already exists" });
-    const [created] = await tx
+
+    if (existing.length > 0) {
+      throw new HTTPException(409, {
+        message: "This relation already exists",
+      });
+    }
+
+    const [relation] = await tx
       .insert(taskRelationTable)
-      .values({ sourceTaskId, targetTaskId, relationType })
+      .values({
+        sourceTaskId,
+        targetTaskId,
+        relationType,
+      })
       .returning();
-    if (!created)
+
+    if (!relation) {
       throw new HTTPException(500, {
         message: "Failed to create task relation",
       });
-    return created;
+    }
+
+    return { relation, sourceTask };
   });
 
   await publishEvent("task-relation.created", {
@@ -123,6 +194,7 @@ async function createTaskRelation({
     projectId: sourceTask.projectId,
     userId,
   });
+
   return relation;
 }
 
