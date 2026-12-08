@@ -27,7 +27,6 @@ type WorkspaceLayoutProps = {
   children: ReactNode;
   onCreateProject?: () => void;
   className?: string;
-  hideWorkspaceBreadcrumb?: boolean;
 };
 
 export default function WorkspaceLayout({
@@ -35,7 +34,6 @@ export default function WorkspaceLayout({
   headerActions,
   children,
   className,
-  hideWorkspaceBreadcrumb = false,
 }: WorkspaceLayoutProps) {
   const { t } = useTranslation();
   const { data: workspace } = useActiveWorkspace();
@@ -61,7 +59,7 @@ export default function WorkspaceLayout({
             <div className="mx-1.5 h-4 w-px shrink-0 bg-border/80" />
             <Breadcrumb className="flex min-w-0 items-center gap-1 text-xs">
               <BreadcrumbList className="min-w-0 flex-nowrap">
-                {workspace?.name && !hideWorkspaceBreadcrumb && (
+                {workspace?.name && (
                   <>
                     {/* The page title alone identifies the page on phones. */}
                     <BreadcrumbItem className="hidden min-w-0 sm:inline-flex">

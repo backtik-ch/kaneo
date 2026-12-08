@@ -36,6 +36,11 @@ import useProjectStore from "@/store/project";
 import { useUserPreferencesStore } from "@/store/user-preferences";
 import type Task from "@/types/task";
 import TaskCardContextMenuContent from "../task-card-context-menu/task-card-context-menu-content";
+import {
+  boardCardClass,
+  boardCardNumberClass,
+  boardCardTitleClass,
+} from "./task-card-style";
 import { useTaskCardClick } from "./use-task-card-click";
 import { useTouchDragMenu } from "./use-touch-drag-menu";
 
@@ -134,15 +139,9 @@ function TaskCardContent({
             onPointerLeave={() => setIsPressed(false)}
             onPointerCancel={() => setIsPressed(false)}
             className={cn(
-              "group relative flex flex-col rounded-[10px] border p-3 transition-[background-color,border-color,box-shadow,scale] duration-150 ease-out",
+              boardCardClass(taskIsCompleted, isDragging, isTaskFocused),
               isPressed && "scale-[0.98]",
               disableDragDrop ? "cursor-default" : "cursor-move",
-              taskIsCompleted
-                ? "border-board-card-done-border bg-board-card-done"
-                : "border-board-card-border bg-board-card shadow-board-card",
-              isDragging
-                ? "border-board-card-border-hover bg-board-card shadow-[0_8px_24px_rgb(0_0_0/0.12)]"
-                : !isTaskFocused && "hover:border-board-card-border-hover",
               isTaskSelected &&
                 "border-board-card-selected-border bg-board-card-selected",
               isTaskFocused && "border-board-card-focus",
@@ -155,14 +154,7 @@ function TaskCardContent({
                     <CheckboxMark checked className="size-3.5 shrink-0" />
                   )}
                   {showTaskNumbers && (
-                    <span
-                      className={cn(
-                        "truncate font-mono text-[11px] leading-3.5",
-                        taskIsCompleted
-                          ? "text-board-id-done"
-                          : "text-board-id",
-                      )}
-                    >
+                    <span className={boardCardNumberClass(taskIsCompleted)}>
                       {projectSlug}-{task.number}
                     </span>
                   )}
@@ -185,11 +177,8 @@ function TaskCardContent({
 
             <div
               className={cn(
-                "line-clamp-3 break-words text-[13px] leading-[18px]",
+                boardCardTitleClass(taskIsCompleted),
                 showIdRow && "mt-1",
-                taskIsCompleted
-                  ? "text-board-title-done"
-                  : "font-medium text-board-title",
               )}
             >
               {task.title}

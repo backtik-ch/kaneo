@@ -4034,6 +4034,14 @@
 				"truncated": "Die Wochenvorschau enthält nur die ersten {{shown}} von {{total}} zugewiesenen Aufgaben."
 			}
 		},
+		"allMyTasks": {
+			"lastUpdated": "Last updated",
+			"showCompleted": "Show completed tasks",
+			"showBacklog": "Show backlog",
+			"moveTask": "Move {{title}}",
+			"noTargetColumn": "This project has no matching column.",
+			"moveError": "Could not move the task."
+		},
 		"myTasks": {
 			"emptyDescription": "Hier erscheinen die Aufgaben, die dir in diesem Workspace zugewiesen sind.",
 			"groupBy": {

@@ -4110,6 +4110,14 @@
 				"truncated": "L'aperçu de la semaine ne comprend que les {{shown}} premières tâches assignées sur {{total}}."
 			}
 		},
+		"allMyTasks": {
+			"lastUpdated": "Dernière modification",
+			"showCompleted": "Afficher les tâches terminées",
+			"showBacklog": "Afficher le backlog",
+			"moveTask": "Déplacer {{title}}",
+			"noTargetColumn": "Aucune colonne correspondante dans ce projet.",
+			"moveError": "Impossible de déplacer la tâche."
+		},
 		"myTasks": {
 			"emptyDescription": "Les tâches qui vous sont assignées dans cet espace de travail s'affichent ici.",
 			"groupBy": {

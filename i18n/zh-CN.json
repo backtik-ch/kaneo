@@ -3958,6 +3958,14 @@
 				"truncated": "本周预览只显示前 {{shown}} 个指派给你的任务（共 {{total}} 个）。"
 			}
 		},
+		"allMyTasks": {
+			"lastUpdated": "Last updated",
+			"showCompleted": "Show completed tasks",
+			"showBacklog": "Show backlog",
+			"moveTask": "Move {{title}}",
+			"noTargetColumn": "This project has no matching column.",
+			"moveError": "Could not move the task."
+		},
 		"myTasks": {
 			"emptyDescription": "指派给你的任务都会汇总在这里。",
 			"groupBy": {

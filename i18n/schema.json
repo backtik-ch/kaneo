@@ -16935,6 +16935,38 @@
 					},
 					"required": ["empty", "loadError", "due"]
 				},
+				"allMyTasks": {
+					"type": "object",
+					"additionalProperties": false,
+					"properties": {
+						"lastUpdated": {
+							"type": "string"
+						},
+						"showCompleted": {
+							"type": "string"
+						},
+						"showBacklog": {
+							"type": "string"
+						},
+						"moveTask": {
+							"type": "string"
+						},
+						"noTargetColumn": {
+							"type": "string"
+						},
+						"moveError": {
+							"type": "string"
+						}
+					},
+					"required": [
+						"lastUpdated",
+						"showCompleted",
+						"showBacklog",
+						"moveTask",
+						"noTargetColumn",
+						"moveError"
+					]
+				},
 				"myTasks": {
 					"type": "object",
 					"additionalProperties": false,
@@ -16993,6 +17025,7 @@
 				"create",
 				"home",
 				"myWork",
+				"allMyTasks",
 				"myTasks",
 				"archived"
 			]

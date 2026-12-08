@@ -4046,6 +4046,14 @@
 				"noDueDate": "No due date"
 			}
 		},
+		"allMyTasks": {
+			"lastUpdated": "Last updated",
+			"showCompleted": "Show completed tasks",
+			"showBacklog": "Show backlog",
+			"moveTask": "Move {{title}}",
+			"noTargetColumn": "This project has no matching column.",
+			"moveError": "Could not move the task."
+		},
 		"myTasks": {
 			"pageTitle": "My tasks",
 			"emptyDescription": "Tasks assigned to you across this workspace show up here.",

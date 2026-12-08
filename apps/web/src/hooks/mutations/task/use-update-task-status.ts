@@ -8,7 +8,8 @@ export function useUpdateTaskStatus() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (task: Task) => updateTaskStatus(task.id, task),
+    mutationFn: (task: Pick<Task, "id" | "projectId" | "status">) =>
+      updateTaskStatus(task.id, task),
     onSuccess: (_, variables) => {
       invalidateMyWork(queryClient);
       queryClient.invalidateQueries({
@@ -16,9 +17,6 @@ export function useUpdateTaskStatus() {
       });
       queryClient.invalidateQueries({
         queryKey: ["tasks", variables.projectId],
-      });
-      queryClient.invalidateQueries({
-        queryKey: ["my-assigned-tasks"],
       });
       queryClient.invalidateQueries({
         queryKey: ["notifications"],

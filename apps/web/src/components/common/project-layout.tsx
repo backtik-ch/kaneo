@@ -1,8 +1,5 @@
-import AiTaskImportButton from "@/components/common/header/ai-task-import-button";
-import { ShortcutKeys } from "@/components/shortcuts/shortcut-keys";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
-import { useTranslation } from "react-i18next";
 import MobileProjectNav from "@/components/common/header/mobile-project-nav";
 import ProjectCrumbSelect from "@/components/common/header/project-crumb-select";
 import WorkspaceCrumbSelect from "@/components/common/header/workspace-crumb-select";
@@ -16,18 +13,10 @@ import {
 import { useGoToProjectView } from "@/components/project/views/use-go-to-project-view";
 import { useProjectViewShortcuts } from "@/components/project/views/use-project-view-shortcuts";
 import CreateProjectModal from "@/components/shared/modals/create-project-modal";
-import { SidebarTrigger } from "@/components/ui/sidebar";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { TaskViewHeader, TaskViewToolbar } from "./task-view-layout";
 import useGetProject from "@/hooks/queries/project/use-get-project";
 import { useProjectWebSocket } from "@/hooks/use-project-websocket";
-import { cn } from "@/lib/cn";
 import { getProjectUnavailableReason } from "@/lib/project-unavailable-reason";
-import { useBackgroundStore } from "@/store/background";
 import { useUserPreferencesStore } from "@/store/user-preferences";
 import ProjectUnavailable from "./project-unavailable";
 
@@ -52,7 +41,6 @@ export default function ProjectLayout({
   showViewSwitcher = true,
   activeView,
 }: ProjectLayoutProps) {
-  const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
   const { data: project, error: projectError } = useGetProject({
@@ -62,7 +50,6 @@ export default function ProjectLayout({
   const unavailableReason = getProjectUnavailableReason(projectError);
   const [isCreateProjectModalOpen, setIsCreateProjectModalOpen] =
     useState(false);
-  const { background } = useBackgroundStore();
   const viewMode = useUserPreferencesStore((state) => state.viewMode);
 
   useProjectWebSocket(unavailableReason ? "" : projectId);
@@ -98,82 +85,46 @@ export default function ProjectLayout({
 
   return (
     <>
-      <Layout.Header
-        className={cn("h-11 border-border/80 px-2", {
-          "bg-card/90 backdrop-blur": !!background,
-        })}
-      >
-        <div className="flex w-full min-w-0 items-center gap-2">
-          <TooltipProvider>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <SidebarTrigger className="-ml-1 h-7 w-7 shrink-0 cursor-pointer text-foreground/85 hover:text-foreground" />
-              </TooltipTrigger>
-              <TooltipContent>
-                <p className="flex items-center gap-2 text-[10px]">
-                  {t("navigation:settingsLayout.toggleSidebar")}
-                  <ShortcutKeys id="toggleSidebar" />
-                </p>
-              </TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
-
-          <div className="h-4 w-px shrink-0 bg-border/80" />
-
-          <div className="hidden min-w-0 items-center gap-1 md:flex">
-            <WorkspaceCrumbSelect />
-            <span className="text-foreground/30 text-xs">/</span>
-            <ProjectCrumbSelect
-              workspaceId={workspaceId}
-              projectId={projectId}
-              projectName={project?.name}
-              onSelectProject={handleProjectSwitch}
-              onAddProject={() => setIsCreateProjectModalOpen(true)}
-            />
-          </div>
-
-          <div className="min-w-0 md:hidden">
-            <MobileProjectNav
-              workspaceId={workspaceId}
-              projectId={projectId}
-              projectName={project?.name}
-              onSelectProject={handleProjectSwitch}
-              onAddProject={() => setIsCreateProjectModalOpen(true)}
-            />
-          </div>
-          {!unavailableReason && (
-            <div className="ml-auto shrink-0">
-              <AiTaskImportButton />
-            </div>
-          )}
+      <TaskViewHeader showImport={!unavailableReason}>
+        <div className="hidden min-w-0 items-center gap-1 md:flex">
+          <WorkspaceCrumbSelect />
+          <span className="text-foreground/30 text-xs">/</span>
+          <ProjectCrumbSelect
+            workspaceId={workspaceId}
+            projectId={projectId}
+            projectName={project?.name}
+            onSelectProject={handleProjectSwitch}
+            onAddProject={() => setIsCreateProjectModalOpen(true)}
+          />
         </div>
-      </Layout.Header>
 
-      {unavailableReason ? null : (
-        <TooltipProvider>
-          <div
-            className={cn(
-              "flex h-11 shrink-0 items-center gap-2.5 border-border/80 border-b px-2 sm:px-3",
-              { "bg-card/80 backdrop-blur": !!background },
-            )}
-          >
-            {showViewSwitcher && (
+        <div className="min-w-0 md:hidden">
+          <MobileProjectNav
+            workspaceId={workspaceId}
+            projectId={projectId}
+            projectName={project?.name}
+            onSelectProject={handleProjectSwitch}
+            onAddProject={() => setIsCreateProjectModalOpen(true)}
+          />
+        </div>
+      </TaskViewHeader>
+
+      {!unavailableReason && (
+        <TaskViewToolbar
+          scope={
+            showViews && (
               <ProjectScopeToggle
                 workspaceId={workspaceId}
                 projectId={projectId}
                 currentView={currentView}
                 onSelect={goToView}
               />
-            )}
-            {summary}
-            <div className="ml-auto flex shrink-0 items-center gap-1">
-              {toolbar}
-            </div>
-          </div>
-          <div className={cn({ "bg-card/80 backdrop-blur": !!background })}>
-            {filterBar}
-          </div>
-        </TooltipProvider>
+            )
+          }
+          summary={summary}
+          actions={toolbar}
+          filterBar={filterBar}
+        />
       )}
 
       <Layout.Content>

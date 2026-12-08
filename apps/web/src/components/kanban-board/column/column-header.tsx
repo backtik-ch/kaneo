@@ -5,10 +5,10 @@ import { useTranslation } from "react-i18next";
 import CreateTaskModal from "@/components/shared/modals/create-task-modal";
 import { useUpdateTask } from "@/hooks/mutations/task/use-update-task";
 import { useWorkspacePermission } from "@/hooks/use-workspace-permission";
-import { getColumnIcon } from "@/lib/column";
 import { toast } from "@/lib/toast";
 import useProjectStore from "@/store/project";
 import type { ProjectWithTasks } from "@/types/project";
+import { BoardLaneTitle } from "../board-layout";
 import { ArchiveTasksModal } from "../../shared/modals/archive-tasks-modal";
 
 type ColumnHeaderProps = {
@@ -58,17 +58,13 @@ export function ColumnHeader({
 
   return (
     <div className="flex h-8 items-center justify-between gap-2">
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="text-chip-icon">
-          {getColumnIcon(column.id, column.isFinal, column.icon)}
-        </span>
-        <span className="truncate font-medium text-[13px] text-board-title leading-5">
-          {column.name}
-        </span>
-        <span className="text-board-id text-xs tabular-nums">
-          {column.tasks.length}
-        </span>
-      </div>
+      <BoardLaneTitle
+        slug={column.id}
+        label={column.name}
+        count={column.tasks.length}
+        isFinal={column.isFinal}
+        icon={column.icon}
+      />
 
       <div className="flex items-center">
         {canTask && column.isFinal && column.tasks.length > 0 && (

@@ -3970,6 +3970,14 @@
 				"noDueDate": "無截止日"
 			}
 		},
+		"allMyTasks": {
+			"lastUpdated": "Last updated",
+			"showCompleted": "Show completed tasks",
+			"showBacklog": "Show backlog",
+			"moveTask": "Move {{title}}",
+			"noTargetColumn": "This project has no matching column.",
+			"moveError": "Could not move the task."
+		},
 		"myTasks": {
 			"pageTitle": "我的任務",
 			"emptyDescription": "此工作區中指派給你的任務會顯示在這裡。",

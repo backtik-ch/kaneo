@@ -3958,6 +3958,14 @@
 				"truncated": "The week preview includes only the first {{shown}} of {{total}} assigned tasks."
 			}
 		},
+		"allMyTasks": {
+			"lastUpdated": "Last updated",
+			"showCompleted": "Show completed tasks",
+			"showBacklog": "Show backlog",
+			"moveTask": "Move {{title}}",
+			"noTargetColumn": "This project has no matching column.",
+			"moveError": "Could not move the task."
+		},
 		"myTasks": {
 			"emptyDescription": "Tasks assigned to you across this workspace show up here.",
 			"groupBy": {
