@@ -1,5 +1,8 @@
+import {
+  isValidUrl,
+  KaneoIssueLink as KaneoIssueLinkNode,
+} from "@kaneo/editor";
 import { useQuery } from "@tanstack/react-query";
-import { mergeAttributes, Node } from "@tiptap/core";
 import type { NodeViewProps } from "@tiptap/react";
 import { NodeViewWrapper, ReactNodeViewRenderer } from "@tiptap/react";
 import { useTranslation } from "react-i18next";
@@ -70,18 +73,19 @@ function KaneoIssueLinkView({ node }: NodeViewProps) {
     ? t(`tasks:priority.${task.priority}`)
     : t("tasks:priority.no-priority");
   const assignee = task?.assigneeName || t("tasks:assignee.unassigned");
-  const href =
+  const resolvedHref =
     taskRoute?.workspaceId && taskRoute?.projectId && task?.id
       ? `/dashboard/workspace/${taskRoute.workspaceId}/project/${taskRoute.projectId}/task/${task.id}`
       : url;
-  const isInternal = href.startsWith("/");
+  const isInternal = resolvedHref.startsWith("/");
+  const href = isInternal || isValidUrl(resolvedHref) ? resolvedHref : "";
 
   return (
     <NodeViewWrapper as="span" className="kaneo-issue-link-node">
       <HoverCard openDelay={160} closeDelay={120}>
         <HoverCardTrigger asChild>
           <a
-            href={href}
+            href={href || undefined}
             target={isInternal ? undefined : "_blank"}
             rel={isInternal ? undefined : "noopener noreferrer"}
             className="kaneo-issue-link-chip"
@@ -118,56 +122,8 @@ function KaneoIssueLinkView({ node }: NodeViewProps) {
   );
 }
 
-export const KaneoIssueLink = Node.create({
-  name: "kaneoIssueLink",
-  group: "inline",
-  inline: true,
-  atom: true,
-  selectable: false,
-
-  addAttributes() {
-    return {
-      url: { default: "" },
-      issueKey: { default: "" },
-      taskId: { default: "" },
-    };
-  },
-
-  parseHTML() {
-    return [
-      { tag: "kaneo-issue-link[url]" },
-      { tag: "span[data-type='kaneo-issue-link'][data-url]" },
-    ];
-  },
-
-  renderHTML({ HTMLAttributes }) {
-    return [
-      "kaneo-issue-link",
-      mergeAttributes(HTMLAttributes, {
-        "data-type": "kaneo-issue-link",
-        "data-url": HTMLAttributes.url,
-        "data-issue-key": HTMLAttributes.issueKey,
-        "data-task-id": HTMLAttributes.taskId,
-        url: HTMLAttributes.url,
-        "issue-key": HTMLAttributes.issueKey,
-        "task-id": HTMLAttributes.taskId,
-      }),
-    ];
-  },
-
+export const KaneoIssueLink = KaneoIssueLinkNode.extend({
   addNodeView() {
     return ReactNodeViewRenderer(KaneoIssueLinkView);
-  },
-
-  renderMarkdown(
-    node: { attrs?: { url?: string; issueKey?: string; taskId?: string } },
-    _helpers: unknown,
-    _context: unknown,
-  ) {
-    const url = String(node.attrs?.url || "");
-    const issueKey = String(node.attrs?.issueKey || "");
-    const taskId = String(node.attrs?.taskId || "");
-    if (!url) return "";
-    return `\n<kaneo-issue-link url="${url}" issue-key="${issueKey}" task-id="${taskId}" />\n`;
   },
 });

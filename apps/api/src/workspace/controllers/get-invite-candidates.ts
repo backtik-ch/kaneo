@@ -7,6 +7,8 @@ import {
   workspaceUserTable,
 } from "../../database/schema";
 
+import { splitRoles } from "../../utils/split-roles";
+
 async function getInviteCandidates(workspaceId: string, userId: string) {
   const [membership] = await db
     .select({ role: workspaceUserTable.role })
@@ -19,7 +21,12 @@ async function getInviteCandidates(workspaceId: string, userId: string) {
     )
     .limit(1);
 
-  if (!membership || !["admin", "owner"].includes(membership.role)) {
+  if (
+    !membership ||
+    !splitRoles(membership.role).some(
+      (role) => role === "admin" || role === "owner",
+    )
+  ) {
     throw new HTTPException(403, {
       message: "You don't have permission to invite workspace members",
     });

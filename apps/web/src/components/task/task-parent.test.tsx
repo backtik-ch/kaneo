@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 import deleteTaskRelation from "@/fetchers/task-relation/delete-task-relation";
 import getTaskRelations from "@/fetchers/task-relation/get-task-relations";
 import TaskParent from "./task-parent";
@@ -23,6 +23,12 @@ vi.mock("react-i18next", () => ({
 }));
 vi.mock("@/lib/toast", () => ({ toast: { error: vi.fn() } }));
 vi.mock("./task-hierarchy-picker", () => ({ default: () => null }));
+vi.mock("@/hooks/use-workspace-permission", () => ({
+  useWorkspacePermission: () => ({ canUpdateTasks: () => true }),
+}));
+vi.mock("@/hooks/queries/project/use-get-project", () => ({
+  default: () => ({ data: null }),
+}));
 afterEach(cleanup);
 
 it("detaches the parent relation and refreshes both tasks without deleting them", async () => {
@@ -32,7 +38,7 @@ it("detaches the parent relation and refreshes both tasks without deleting them"
       sourceTaskId: "parent",
       targetTaskId: "child",
       relationType: "subtask",
-      sourceTask: { id: "parent", title: "Parent" },
+      sourceTask: { id: "parent", title: "Parent", projectId: "p" },
     },
   ] as never);
   vi.mocked(deleteTaskRelation).mockImplementation(async () => {
@@ -72,5 +78,7 @@ it("detaches the parent relation and refreshes both tasks without deleting them"
     ["task-relations", "parent"],
     ["task-relations", "child"],
   ])
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: key });
+    expect(invalidate).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: key }),
+    );
 });

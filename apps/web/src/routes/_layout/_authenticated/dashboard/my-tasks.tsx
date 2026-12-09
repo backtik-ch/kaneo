@@ -1,905 +1,780 @@
 import {
   closestCorners,
   DndContext,
-  type DragEndEvent,
   DragOverlay,
-  type DragStartEvent,
+  type DragEndEvent,
+  type KeyboardCoordinateGetter,
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
+  useDraggable,
   useDroppable,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import {
-  SortableContext,
-  useSortable,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
 import { useQueries } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
-  Archive,
   CalendarDays,
   ChevronRight,
   CircleCheck,
-  EyeOff,
+  Folder,
+  GripVertical,
   Layers,
-  List as ListIcon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
-import WorkspaceLayout from "@/components/common/workspace-layout";
+import { type ReactNode, useId, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import Layout from "@/components/common/layout";
+import {
+  TaskViewHeader,
+  TaskViewToolbar,
+} from "@/components/common/task-view-layout";
+import {
+  BoardColumns,
+  BoardLane,
+  BoardLaneTitle,
+} from "@/components/kanban-board/board-layout";
+import {
+  boardCardClass,
+  boardCardNumberClass,
+  boardCardTitleClass,
+} from "@/components/kanban-board/task-card/task-card-style";
+import { DueDateText } from "@/components/my-work/due-date-text";
 import PageTitle from "@/components/page-title";
-import { Badge } from "@/components/ui/badge";
-import { Card, CardContent } from "@/components/ui/card";
+import { BoardLoadError } from "@/components/project/board-load-error";
+import { BoardSkeleton } from "@/components/project/board-skeleton";
+import { DisplayMenu } from "@/components/project/display/display-menu";
+import { DisplaySection } from "@/components/project/display/display-section";
+import { ActiveFiltersBar } from "@/components/project/task-filters/active-filters-bar";
+import { FilterMenu } from "@/components/project/task-filters/filter-menu";
+import type {
+  FilterOption,
+  FilterSubject,
+} from "@/components/project/task-filters/filter-subject";
+import { operatorLabels } from "@/components/project/task-filters/operator-labels";
+import { useFilterShortcuts } from "@/components/project/task-filters/use-filter-shortcuts";
+import { ProjectSearch } from "@/components/project/toolbar/project-search";
+import { TaskCount } from "@/components/project/toolbar/task-count";
+import { LayoutChoices } from "@/components/project/views/layout-switch";
+import { TASK_LAYOUTS } from "@/components/project/views/project-views";
+import { PriorityGlyph } from "@/components/task-chips/priority-glyph";
+import { taskChipClass } from "@/components/task-chips/task-chip-class";
+import { Button } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
 import {
   Select,
-  SelectContent,
   SelectItem,
+  SelectPopup,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import getColumns from "@/fetchers/column/get-columns";
+import type { MyAssignedTask } from "@/fetchers/task/get-my-assigned-tasks";
+import getMyCapabilities from "@/fetchers/workspace/get-my-capabilities";
 import { useUpdateTaskStatus } from "@/hooks/mutations/task/use-update-task-status";
 import { useGetMyAssignedTasks } from "@/hooks/queries/task/use-get-my-assigned-tasks";
 import { cn } from "@/lib/cn";
 import { getColumnIcon } from "@/lib/column";
+import { getPriorityLabel, getStatusLabel } from "@/lib/i18n/domain";
 import { toast } from "@/lib/toast";
-import type Task from "@/types/task";
 
 export const Route = createFileRoute(
   "/_layout/_authenticated/dashboard/my-tasks",
 )({
-  component: RouteComponent,
+  component: AllMyTasksRoute,
 });
 
-type ViewMode = "kanban" | "list";
-type SortMode = "updated_desc" | "due_asc" | "priority_desc";
-type StatusBucket = "backlog" | "todo" | "in_progress" | "in_review" | "done";
+type ViewMode = "board" | "list";
+type SortMode = "updated" | "due" | "priority";
+type FilterKey = "workspace" | "project" | "priority";
+type Filter = { selected: string[]; negated: boolean };
+const EMPTY_FILTER: Filter = { selected: [], negated: false };
+const EMPTY_FILTERS: Record<FilterKey, Filter> = {
+  workspace: EMPTY_FILTER,
+  project: EMPTY_FILTER,
+  priority: EMPTY_FILTER,
+};
+const BUCKETS = [
+  "planned",
+  "to-do",
+  "in-progress",
+  "in-review",
+  "done",
+] as const;
+type Bucket = (typeof BUCKETS)[number];
+const PRIORITIES = ["urgent", "high", "medium", "low", "no-priority"];
+const PRIORITY_ORDER = new Map(
+  PRIORITIES.map((priority, index) => [priority, index]),
+);
+const NO_TASKS: MyAssignedTask[] = [];
+const LAYOUTS = TASK_LAYOUTS.filter(
+  (layout): layout is typeof layout & { id: ViewMode } =>
+    layout.id === "board" || layout.id === "list",
+);
 
-const BUCKETS: Array<{ id: StatusBucket; label: string }> = [
-  { id: "backlog", label: "Backlog" },
-  { id: "todo", label: "A faire" },
-  { id: "in_progress", label: "En cours" },
-  { id: "in_review", label: "En review" },
-  { id: "done", label: "Termine" },
-];
-const COLUMN_ICON_BY_BUCKET: Record<StatusBucket, string> = {
-  backlog: "backlog",
-  todo: "todo",
-  in_progress: "in-progress",
-  in_review: "in-review",
-  done: "done",
+function matches(value: string, { selected, negated }: Filter) {
+  return !selected.length || selected.includes(value) !== negated;
+}
+
+function bucketFor(status: string, isFinal?: boolean | null): Bucket {
+  const slug = status.toLowerCase();
+  if (isFinal) return "done";
+  if (/backlog|planned/.test(slug)) return "planned";
+  if (/review|qa|test/.test(slug)) return "in-review";
+  if (/progress|doing|develop|wip/.test(slug)) return "in-progress";
+  if (isFinal == null && /done|closed|complete/.test(slug)) return "done";
+  return "to-do";
+}
+
+function taskBucket(task: MyAssignedTask) {
+  return bucketFor(task.columnSlug ?? task.status, task.columnIsFinal);
+}
+
+function taskNumber(task: MyAssignedTask) {
+  return task.number === null
+    ? task.projectSlug
+    : `${task.projectSlug}-${task.number}`;
+}
+
+function taskSource(task: MyAssignedTask) {
+  return `${task.workspaceName} / ${task.projectName}`;
+}
+
+function filterOptions(entries: Array<[string, string]>): FilterOption[] {
+  return Array.from(new Map(entries), ([value, label]) => ({
+    value,
+    label,
+  })).sort((a, b) => a.label.localeCompare(b.label));
+}
+
+const getBucketCoordinates: KeyboardCoordinateGetter = (
+  event,
+  { context: { active, collisionRect, droppableRects, over } },
+) => {
+  if (event.code !== "ArrowLeft" && event.code !== "ArrowRight") return;
+  event.preventDefault();
+  if (!collisionRect) return;
+
+  const buckets = BUCKETS.filter((bucket) => droppableRects.has(bucket));
+  const current = buckets.findIndex(
+    (bucket) => bucket === (over?.id ?? active?.data.current?.bucket),
+  );
+  if (current < 0) return;
+
+  const next = current + (event.code === "ArrowRight" ? 1 : -1);
+  const target = droppableRects.get(buckets[next]);
+  if (!target) return;
+  return {
+    x: target.left + (target.width - collisionRect.width) / 2,
+    y: target.top + (target.height - collisionRect.height) / 2,
+  };
 };
 
-function normalizeStatus(task: {
-  status: string;
-  columnSlug: string | null;
-  columnIsFinal: boolean | null;
-}): StatusBucket {
-  if (task.columnIsFinal) return "done";
-
-  const raw = `${task.columnSlug ?? ""} ${task.status}`.toLowerCase();
-
-  if (raw.includes("backlog") || raw.includes("planned")) return "backlog";
-  if (raw.includes("review") || raw.includes("qa") || raw.includes("test")) {
-    return "in_review";
-  }
-  if (
-    raw.includes("progress") ||
-    raw.includes("doing") ||
-    raw.includes("develop") ||
-    raw.includes("in-progress") ||
-    raw.includes("wip")
-  ) {
-    return "in_progress";
-  }
-  if (
-    raw.includes("done") ||
-    raw.includes("closed") ||
-    raw.includes("complete")
-  ) {
-    return "done";
-  }
-
-  return "todo";
-}
-
-function findColumnSlugForBucket(
-  columns: Array<{ slug: string; isFinal?: boolean | null }>,
-  bucket: StatusBucket,
-  currentStatus: string,
-): string | null {
-  const byMatcher = (matcher: (slug: string) => boolean) =>
-    columns.find((c) => matcher(c.slug.toLowerCase()))?.slug ?? null;
-
-  if (bucket === "done") {
-    return (
-      columns.find((c) => c.isFinal)?.slug ??
-      byMatcher(
-        (s) =>
-          s.includes("done") || s.includes("closed") || s.includes("complete"),
-      )
-    );
-  }
-
-  if (bucket === "in_review") {
-    return byMatcher(
-      (s) => s.includes("review") || s.includes("qa") || s.includes("test"),
-    );
-  }
-
-  if (bucket === "in_progress") {
-    return byMatcher(
-      (s) =>
-        s.includes("progress") ||
-        s.includes("doing") ||
-        s.includes("develop") ||
-        s.includes("wip"),
-    );
-  }
-
-  if (bucket === "backlog") {
-    return byMatcher(
-      (s) =>
-        s.includes("backlog") || s.includes("planned") || s.includes("plan"),
-    );
-  }
-
-  if (bucket === "todo") {
-    return byMatcher(
-      (s) =>
-        s.includes("todo") ||
-        s.includes("to-do") ||
-        s.includes("open") ||
-        s.includes("ready"),
-    );
-  }
-
-  return currentStatus;
-}
-
-function DraggableTaskCard({
+function AssignedLink({
   task,
+  className,
+  children,
 }: {
-  task: {
-    id: string;
-    title: string;
-    workspaceName: string;
-    projectName: string;
-    projectSlug: string;
-    projectId: string;
-    workspaceId: string;
-    number: number | null;
-    priority: string | null;
-    dueDate: string | null;
-  };
+  task: MyAssignedTask;
+  className: string;
+  children: ReactNode;
 }) {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({
-    id: task.id,
-    data: { taskId: task.id, projectId: task.projectId },
-  });
-
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition:
-      transition || "transform 250ms cubic-bezier(0.25, 0.46, 0.45, 0.94)",
-    opacity: isDragging ? 0.6 : 1,
-    zIndex: isDragging ? 999 : "auto",
-  };
-
   return (
-    <div ref={setNodeRef} style={style} {...listeners} {...attributes}>
-      <Link
-        to="/dashboard/workspace/$workspaceId/project/$projectId/task/$taskId"
-        params={{
-          workspaceId: task.workspaceId,
-          projectId: task.projectId,
-          taskId: task.id,
-        }}
-        className={`group relative block cursor-move rounded-lg border bg-background p-3 shadow-xs/5 transition-all duration-200 ease-out ${
-          isDragging
-            ? "border-ring/40 bg-card shadow-lg"
-            : "border-border hover:border-border/90 hover:bg-background hover:shadow-sm"
-        }`}
-      >
-        <div className="mb-2 text-[10px] font-mono text-muted-foreground/90">
-          {task.projectSlug.toUpperCase()}-{task.number ?? "?"}
-        </div>
-
-        <div className="absolute top-3 right-3 text-xs text-muted-foreground truncate max-w-24">
-          {task.workspaceName} / {task.projectName}
-        </div>
-
-        <div className="mb-2.5 pr-6">
-          <div
-            className="overflow-hidden break-words text-sm leading-5 font-medium text-foreground/95"
-            style={{
-              display: "-webkit-box",
-              WebkitLineClamp: 3,
-              WebkitBoxOrient: "vertical",
-              wordBreak: "break-word",
-              hyphens: "auto",
-            }}
-          >
-            {task.title}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {task.priority && task.priority !== "no-priority" && (
-            <span className="inline-flex items-center gap-1 rounded border border-border/70 bg-muted/55 px-2 py-1 text-[10px] font-medium text-muted-foreground">
-              {task.priority}
-            </span>
-          )}
-
-          {task.dueDate && (
-            <span className="inline-flex items-center gap-1 rounded border border-border/70 bg-muted/55 px-2 py-1 text-[10px] font-medium text-muted-foreground">
-              <CalendarDays className="w-3 h-3" />
-              {new Date(task.dueDate).toLocaleDateString()}
-            </span>
-          )}
-        </div>
-      </Link>
-    </div>
+    <Link
+      to="/dashboard/workspace/$workspaceId/project/$projectId/task/$taskId"
+      params={{
+        workspaceId: task.workspaceId,
+        projectId: task.projectId,
+        taskId: task.id,
+      }}
+      className={className}
+    >
+      {children}
+    </Link>
   );
 }
 
-function DroppableBucket({
-  bucket,
-  children,
+function CardDetails({ task }: { task: MyAssignedTask }) {
+  const completed = taskBucket(task) === "done";
+  return (
+    <>
+      <div className="flex h-4.5 min-w-0 items-center justify-between gap-2">
+        <span className={boardCardNumberClass(completed)}>
+          {taskNumber(task)}
+        </span>
+        <span
+          className="truncate text-board-id text-xs"
+          title={taskSource(task)}
+        >
+          {taskSource(task)}
+        </span>
+      </div>
+      <div className={cn(boardCardTitleClass(completed), "mt-1")}>
+        {task.title}
+      </div>
+      {!completed && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1 empty:hidden">
+          {task.priority && task.priority !== "no-priority" && (
+            <span
+              className={cn(
+                taskChipClass,
+                "w-5.5 justify-center px-0 [&_svg]:size-3.5",
+              )}
+              title={getPriorityLabel(task.priority)}
+            >
+              <PriorityGlyph priority={task.priority} />
+            </span>
+          )}
+          {task.dueDate && (
+            <span className={taskChipClass}>
+              <CalendarDays className="text-chip-icon" />
+              <DueDateText dueDate={task.dueDate} />
+            </span>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+function AssignedCard({
+  task,
+  canMove,
 }: {
-  bucket: StatusBucket;
-  children: React.ReactNode;
+  task: MyAssignedTask;
+  canMove: boolean;
 }) {
-  const { setNodeRef, isOver } = useDroppable({ id: bucket });
+  const { t } = useTranslation();
+  const bucket = taskBucket(task);
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } =
+    useDraggable({
+      id: task.id,
+      disabled: !canMove,
+      data: { bucket },
+    });
 
   return (
     <div
       ref={setNodeRef}
-      className={`min-h-[180px] rounded-md p-1 transition-colors ${
-        isOver ? "bg-accent/60" : "bg-transparent"
-      }`}
+      className={cn("relative", isDragging && "opacity-60")}
     >
-      {children}
+      <AssignedLink
+        task={task}
+        className={cn(
+          boardCardClass(bucket === "done", isDragging),
+          "outline-none focus-visible:border-board-card-focus",
+          canMove && "pr-8",
+        )}
+      >
+        <CardDetails task={task} />
+      </AssignedLink>
+      {canMove && (
+        <Button
+          ref={setActivatorNodeRef}
+          {...attributes}
+          {...listeners}
+          aria-label={t("workspace:allMyTasks.moveTask", { title: task.title })}
+          variant="ghost"
+          size="icon-xs"
+          className="absolute top-2 right-1 z-10 cursor-grab touch-none text-chip-icon active:cursor-grabbing"
+        >
+          <GripVertical />
+        </Button>
+      )}
     </div>
   );
 }
 
-function RouteComponent() {
-  const { data: tasks = [], isLoading } = useGetMyAssignedTasks();
-  const { mutateAsync: updateTaskStatus } = useUpdateTaskStatus();
+function AssignedLane({
+  bucket,
+  label,
+  count,
+  children,
+}: {
+  bucket: Bucket;
+  label: string;
+  count: number;
+  children: ReactNode;
+}) {
+  const { setNodeRef, isOver } = useDroppable({ id: bucket });
+  return (
+    <BoardLane
+      laneRef={setNodeRef}
+      isOver={isOver}
+      header={
+        <div className="flex h-8 items-center">
+          <BoardLaneTitle
+            slug={bucket}
+            label={label}
+            count={count}
+            isFinal={bucket === "done"}
+          />
+        </div>
+      }
+    >
+      <div className="flex flex-col gap-1.5">{children}</div>
+    </BoardLane>
+  );
+}
 
-  const [viewMode, setViewMode] = useState<ViewMode>("kanban");
-  const [query, _setQuery] = useState("");
-  const [hideDone, setHideDone] = useState(true);
-  const [hideBacklog, setHideBacklog] = useState(true);
-  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-  const [workspaceFilter, setWorkspaceFilter] = useState("all");
-  const [projectFilter, setProjectFilter] = useState("all");
-  const [priorityFilter, setPriorityFilter] = useState("all");
-  const [sortMode, setSortMode] = useState<SortMode>("updated_desc");
-  const [expandedSections, setExpandedSections] = useState<
-    Record<StatusBucket, boolean>
-  >(() => ({
-    backlog: true,
-    todo: true,
-    in_progress: true,
-    in_review: true,
-    done: true,
-  }));
+function AssignedListSection({
+  bucket,
+  label,
+  tasks,
+}: {
+  bucket: Bucket;
+  label: string;
+  tasks: MyAssignedTask[];
+}) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(true);
+  return (
+    <section className="overflow-auto border-border/50 border-b">
+      <div className="flex items-center justify-between border-border/50 border-b bg-muted/60 px-4 py-2">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          className="touch-hitbox relative flex items-center gap-2 text-sm font-medium"
+          onClick={() => setExpanded(!expanded)}
+        >
+          <ChevronRight
+            className={cn(
+              "size-3 transition-transform",
+              expanded && "rotate-90",
+            )}
+          />
+          {getColumnIcon(bucket, bucket === "done")}
+          <span>{label}</span>
+          <span className="text-muted-foreground text-xs tabular-nums">
+            {tasks.length}
+          </span>
+        </button>
+      </div>
+      {expanded && (
+        <div className="bg-card">
+          {tasks.map((task) => (
+            <AssignedLink
+              key={task.id}
+              task={task}
+              className="flex h-10 min-w-0 items-center gap-3 border-border/50 border-b px-3.5 outline-none transition-colors hover:bg-accent/60 focus-visible:bg-accent/60"
+            >
+              <span className="flex size-5.5 shrink-0 items-center justify-center [&_svg]:size-3.5">
+                <PriorityGlyph priority={task.priority} />
+              </span>
+              <span className="w-16 shrink-0 truncate font-mono text-board-id text-xs">
+                {taskNumber(task)}
+              </span>
+              <span className="min-w-0 flex-1 truncate font-medium text-[13px]">
+                {task.title}
+              </span>
+              <span
+                className="max-w-[28%] truncate text-muted-foreground text-xs"
+                title={taskSource(task)}
+              >
+                {taskSource(task)}
+              </span>
+              <DueDateText dueDate={task.dueDate} className="shrink-0" />
+            </AssignedLink>
+          ))}
+          {!tasks.length && (
+            <div className="px-4 py-6 text-center text-muted-foreground text-xs">
+              {t("tasks:listView.noTasks")}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
 
-  const projectIds = useMemo(
-    () => Array.from(new Set(tasks.map((task) => task.projectId))),
+function AllMyTasksRoute() {
+  return (
+    <Layout>
+      <AllMyTasksPage />
+    </Layout>
+  );
+}
+
+function AllMyTasksPage() {
+  const { t } = useTranslation();
+  const { data, isLoading, isFetching, isError, refetch } =
+    useGetMyAssignedTasks();
+  const { mutateAsync: updateStatus, isPending: updating } =
+    useUpdateTaskStatus();
+  const tasks = data ?? NO_TASKS;
+  const [view, setView] = useState<ViewMode>("board");
+  const [sort, setSort] = useState<SortMode>("updated");
+  const [search, setSearch] = useState("");
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const [showDone, setShowDone] = useState(false);
+  const [showBacklog, setShowBacklog] = useState(false);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const completedId = useId();
+  const backlogId = useId();
+  const workspaces = useMemo(
+    () =>
+      filterOptions(
+        tasks.map((task) => [task.workspaceId, task.workspaceName]),
+      ),
     [tasks],
   );
+  const projects = useMemo(
+    () =>
+      filterOptions(
+        tasks
+          .filter((task) => matches(task.workspaceId, filters.workspace))
+          .map((task) => [task.projectId, task.projectName]),
+      ),
+    [tasks, filters.workspace],
+  );
 
-  const columnsQueries = useQueries({
-    queries: projectIds.map((projectId) => ({
-      queryKey: ["columns", projectId],
-      queryFn: () => getColumns(projectId),
-      enabled: Boolean(projectId),
+  const capabilities = useQueries({
+    queries: workspaces.map(({ value }) => ({
+      queryKey: ["workspace-capabilities", value],
+      queryFn: () => getMyCapabilities(value),
+      staleTime: 5 * 60 * 1000,
     })),
   });
-
-  const columnsByProjectId = useMemo(() => {
-    const map = new Map<
-      string,
-      Array<{ slug: string; isFinal?: boolean | null }>
-    >();
-    projectIds.forEach((projectId, index) => {
-      const data = columnsQueries[index]?.data as
-        | Array<{ slug: string; isFinal?: boolean | null }>
-        | undefined;
-      map.set(projectId, data ?? []);
-    });
-    return map;
-  }, [columnsQueries, projectIds]);
-
-  const workspaceOptions = useMemo(
-    () => Array.from(new Set(tasks.map((task) => task.workspaceName))).sort(),
-    [tasks],
+  const editable = new Set(
+    workspaces
+      .filter((_, index) => capabilities[index]?.data?.updateTasks)
+      .map(({ value }) => value),
   );
-  const projectOptions = useMemo(
-    () =>
-      Array.from(
-        new Set(tasks.map((task) => `${task.projectId}::${task.projectName}`)),
-      )
-        .map((v) => {
-          const [id, name] = v.split("::");
-          return { id, name };
-        })
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    [tasks],
+  const projectIds = [
+    ...new Set(
+      tasks
+        .filter((task) => editable.has(task.workspaceId))
+        .map((task) => task.projectId),
+    ),
+  ];
+  const columnQueries = useQueries({
+    queries: projectIds.map((id) => ({
+      queryKey: ["columns", id],
+      queryFn: () => getColumns(id),
+    })),
+  });
+  const columns = new Map(
+    projectIds.map((id, index) => [id, columnQueries[index]?.data]),
   );
 
-  const filteredAndSortedTasks = useMemo(() => {
-    const q = query.trim().toLowerCase();
-
-    const list = tasks.filter((task) => {
-      if (task.status === "archived") return false;
-      const bucket = normalizeStatus(task);
-      if (hideDone && bucket === "done") return false;
-      if (hideBacklog && bucket === "backlog") return false;
-
-      if (workspaceFilter !== "all" && task.workspaceName !== workspaceFilter) {
-        return false;
-      }
-
-      if (projectFilter !== "all" && task.projectId !== projectFilter) {
-        return false;
-      }
-
-      if (
-        priorityFilter !== "all" &&
-        (task.priority ?? "") !== priorityFilter
-      ) {
-        return false;
-      }
-
-      if (!q) return true;
-
-      const text = [
-        task.title,
-        task.workspaceName,
-        task.projectName,
-        task.projectSlug,
-        task.status,
-        task.columnName ?? "",
-      ]
-        .join(" ")
-        .toLowerCase();
-
-      return text.includes(q);
-    });
-
-    const priorityWeight: Record<string, number> = {
-      urgent: 5,
-      high: 4,
-      medium: 3,
-      low: 2,
-      "no-priority": 1,
-      "": 0,
+  const setFilter = (key: FilterKey, filter: Filter) =>
+    setFilters((previous) => ({
+      ...previous,
+      [key]: filter,
+      ...(key === "workspace" && { project: EMPTY_FILTER }),
+    }));
+  const clearFilters = () => setFilters(EMPTY_FILTERS);
+  const makeSubject = (
+    id: FilterKey,
+    label: string,
+    icon: ReactNode,
+    options: FilterOption[],
+  ): FilterSubject => {
+    const { selected, negated } = filters[id];
+    return {
+      id,
+      label,
+      icon,
+      kind: "core",
+      options,
+      selected,
+      negated,
+      operators: operatorLabels("is", selected.length, t),
+      emptyLabel: t("tasks:boardFilters.noValuesUsedYet"),
+      onToggle: (value) => {
+        const next = selected.includes(value)
+          ? selected.filter((item) => item !== value)
+          : [...selected, value];
+        setFilter(id, { selected: next, negated: next.length > 0 && negated });
+      },
+      onNegate: (value) => setFilter(id, { selected, negated: value }),
+      onClear: () => setFilter(id, EMPTY_FILTER),
     };
+  };
+  const subjects = [
+    makeSubject(
+      "workspace",
+      t("navigation:workspaceSwitcher.workspaces"),
+      <Layers />,
+      workspaces,
+    ),
+    makeSubject(
+      "project",
+      t("workspace:myTasks.groupBy.project"),
+      <Folder />,
+      projects,
+    ),
+    makeSubject(
+      "priority",
+      t("tasks:priority.label"),
+      <PriorityGlyph priority="high" />,
+      PRIORITIES.map((value) => ({
+        value,
+        label: getPriorityLabel(value),
+        icon: <PriorityGlyph priority={value} />,
+      })),
+    ),
+  ];
+  const activeFilters = subjects.filter(
+    ({ selected }) => selected.length > 0,
+  ).length;
+  useFilterShortcuts(subjects, clearFilters);
 
-    list.sort((a, b) => {
-      if (sortMode === "updated_desc") {
-        return +new Date(b.updatedAt) - +new Date(a.updatedAt);
+  const visibleBuckets = BUCKETS.filter(
+    (bucket) =>
+      (showDone || bucket !== "done") && (showBacklog || bucket !== "planned"),
+  );
+  const query = search.trim().toLowerCase();
+  const shown = tasks
+    .filter(
+      (task) =>
+        visibleBuckets.includes(taskBucket(task)) &&
+        matches(task.workspaceId, filters.workspace) &&
+        matches(task.projectId, filters.project) &&
+        matches(task.priority ?? "no-priority", filters.priority) &&
+        (!query ||
+          `${task.title} ${taskNumber(task)} ${taskSource(task)}`
+            .toLowerCase()
+            .includes(query)),
+    )
+    .sort((a, b) => {
+      if (sort === "due") {
+        const date = (task: MyAssignedTask) =>
+          task.dueDate ? Date.parse(task.dueDate) : Number.POSITIVE_INFINITY;
+        return date(a) - date(b);
       }
-
-      if (sortMode === "due_asc") {
-        const ad = a.dueDate ? +new Date(a.dueDate) : Number.POSITIVE_INFINITY;
-        const bd = b.dueDate ? +new Date(b.dueDate) : Number.POSITIVE_INFINITY;
-        return ad - bd;
+      if (sort === "priority") {
+        const rank = (task: MyAssignedTask) =>
+          PRIORITY_ORDER.get(task.priority ?? "no-priority") ??
+          PRIORITIES.length;
+        return rank(a) - rank(b);
       }
-
-      return (
-        (priorityWeight[b.priority ?? ""] ?? 0) -
-        (priorityWeight[a.priority ?? ""] ?? 0)
-      );
+      return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
     });
-
-    return list;
-  }, [
-    tasks,
-    query,
-    hideDone,
-    hideBacklog,
-    workspaceFilter,
-    projectFilter,
-    priorityFilter,
-    sortMode,
-  ]);
-
-  const grouped = useMemo(() => {
-    const map: Record<StatusBucket, typeof filteredAndSortedTasks> = {
-      backlog: [],
-      todo: [],
-      in_progress: [],
-      in_review: [],
-      done: [],
-    };
-
-    for (const task of filteredAndSortedTasks) {
-      map[normalizeStatus(task)].push(task);
-    }
-
-    return map;
-  }, [filteredAndSortedTasks]);
-
+  const activeTask = shown.find((task) => task.id === activeId);
   const sensors = useSensors(
-    useSensor(MouseSensor, {
-      activationConstraint: { distance: 8 },
-    }),
+    useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
     useSensor(TouchSensor, {
       activationConstraint: { delay: 250, tolerance: 10 },
     }),
-    useSensor(KeyboardSensor),
+    useSensor(KeyboardSensor, { coordinateGetter: getBucketCoordinates }),
   );
 
-  const handleDragEnd = async (event: DragEndEvent) => {
-    setActiveTaskId(null);
-    const { active, over } = event;
-    if (!over) return;
+  async function onDragEnd({ active, over }: DragEndEvent) {
+    setActiveId(null);
+    const task = shown.find(({ id }) => id === active.id);
+    const bucket = BUCKETS.find((item) => item === over?.id);
+    if (
+      !task ||
+      !bucket ||
+      bucket === taskBucket(task) ||
+      !editable.has(task.workspaceId)
+    )
+      return;
+    const projectColumns = columns.get(task.projectId);
+    if (!projectColumns) return;
 
-    const activeTaskId = String(active.id);
-    const task = filteredAndSortedTasks.find((t) => t.id === activeTaskId);
-    if (!task) return;
-
-    const overId = String(over.id);
-    const targetBucket = (
-      BUCKETS.some((bucket) => bucket.id === overId)
-        ? overId
-        : (Object.entries(grouped).find(([, tasksInBucket]) =>
-            tasksInBucket.some((taskInBucket) => taskInBucket.id === overId),
-          )?.[0] ?? null)
-    ) as StatusBucket | null;
-
-    if (!targetBucket) return;
-
-    const columns = columnsByProjectId.get(task.projectId) ?? [];
-    const targetStatus = findColumnSlugForBucket(
-      columns,
-      targetBucket,
-      task.status,
+    const candidates = projectColumns.filter(
+      (column) => bucketFor(column.slug, column.isFinal) === bucket,
     );
-
-    if (!targetStatus) {
-      toast.error("Impossible de mapper ce statut pour le projet source");
+    const status =
+      candidates.find((column) => column.slug === bucket)?.slug ??
+      candidates[0]?.slug ??
+      (bucket === "planned" ? bucket : undefined);
+    if (!status) {
+      toast.error(t("workspace:allMyTasks.noTargetColumn"));
       return;
     }
-
-    if (targetStatus === task.status) return;
-
-    const payload: Task = {
-      id: task.id,
-      title: task.title,
-      number: task.number,
-      description: task.description,
-      status: targetStatus,
-      priority: task.priority,
-      startDate: null,
-      dueDate: task.dueDate,
-      position: null,
-      createdAt: task.createdAt,
-      updatedAt: task.updatedAt,
-      userId: null,
-      assigneeId: null,
-      assigneeName: null,
-      projectId: task.projectId,
-      columnId: task.columnId,
-    };
-
     try {
-      await updateTaskStatus(payload);
+      await updateStatus({ id: task.id, projectId: task.projectId, status });
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : "Update status failed",
+        error instanceof Error
+          ? error.message
+          : t("workspace:allMyTasks.moveError"),
       );
     }
-  };
+  }
 
-  const activeTask = useMemo(
-    () => filteredAndSortedTasks.find((task) => task.id === activeTaskId),
-    [filteredAndSortedTasks, activeTaskId],
-  );
-
-  const handleDragStart = (event: DragStartEvent) => {
-    setActiveTaskId(String(event.active.id));
-  };
+  const title = t("navigation:sidebar.allMyTasks");
+  const label = (bucket: Bucket) =>
+    bucket === "planned" ? t("tasks:view.backlog") : getStatusLabel(bucket);
+  const sortItems: { value: SortMode; label: string }[] = [
+    { value: "updated", label: t("workspace:allMyTasks.lastUpdated") },
+    { value: "due", label: t("tasks:sort.fields.dueDate") },
+    { value: "priority", label: t("tasks:sort.fields.priority") },
+  ];
 
   return (
     <>
-      <PageTitle title="Mes taches" />
-      <WorkspaceLayout title="Mes taches" hideWorkspaceBreadcrumb>
-        <div className="flex w-full flex-col h-full min-h-0 overflow-hidden">
-          <div className="border-border/80 border-b bg-card/80 backdrop-blur supports-backdrop-filter:bg-card/70">
-            <div className="flex min-h-10 items-center px-3 py-1.5">
-              <div className="flex w-full flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
+      <PageTitle title={title} />
+      <TaskViewHeader>
+        <h1 className="min-w-0 truncate px-1 font-medium text-[13px] text-foreground/85">
+          {title}
+        </h1>
+      </TaskViewHeader>
+      <TaskViewToolbar
+        summary={<TaskCount shown={shown.length} total={tasks.length} />}
+        filterBar={
+          <ActiveFiltersBar subjects={subjects} onClear={clearFilters} />
+        }
+        actions={
+          <>
+            <ProjectSearch value={search} onChange={setSearch} />
+            <FilterMenu subjects={subjects} activeCount={activeFilters} />
+            <DisplayMenu>
+              <DisplaySection>
+                <LayoutChoices
+                  choices={LAYOUTS}
+                  value={view}
+                  onChange={setView}
+                />
+              </DisplaySection>
+              <DisplaySection>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-sm">{t("tasks:display.sortBy")}</span>
                   <Select
-                    value={workspaceFilter}
-                    onValueChange={(value) => setWorkspaceFilter(value)}
+                    items={sortItems}
+                    value={sort}
+                    onValueChange={(value) => {
+                      if (value) setSort(value);
+                    }}
                   >
                     <SelectTrigger
+                      aria-label={t("tasks:display.sortBy")}
                       size="sm"
-                      className="w-auto text-xs font-medium"
+                      className="w-auto"
                     >
-                      <SelectValue>
-                        {workspaceFilter === "all"
-                          ? "Tous les workspaces"
-                          : workspaceFilter}
-                      </SelectValue>
+                      <SelectValue />
                     </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">Tous les workspaces</SelectItem>
-                      {workspaceOptions.map((workspace) => (
-                        <SelectItem key={workspace} value={workspace}>
-                          {workspace}
+                    <SelectPopup>
+                      {sortItems.map(({ value, label }) => (
+                        <SelectItem key={value} value={value}>
+                          {label}
                         </SelectItem>
                       ))}
-                    </SelectContent>
+                    </SelectPopup>
                   </Select>
-
-                  <Select
-                    value={projectFilter}
-                    onValueChange={(value) => setProjectFilter(value)}
-                  >
-                    <SelectTrigger
-                      size="sm"
-                      className="w-auto text-xs font-medium"
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <label htmlFor={completedId} className="text-sm">
+                    {t("workspace:allMyTasks.showCompleted")}
+                  </label>
+                  <Switch
+                    id={completedId}
+                    checked={showDone}
+                    onCheckedChange={setShowDone}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <label htmlFor={backlogId} className="text-sm">
+                    {t("workspace:allMyTasks.showBacklog")}
+                  </label>
+                  <Switch
+                    id={backlogId}
+                    checked={showBacklog}
+                    onCheckedChange={setShowBacklog}
+                  />
+                </div>
+              </DisplaySection>
+            </DisplayMenu>
+          </>
+        }
+      />
+      <Layout.Content>
+        <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-background">
+          {isLoading ? (
+            <BoardSkeleton />
+          ) : isError && !data ? (
+            <BoardLoadError
+              isRetrying={isFetching}
+              onRetry={() => void refetch()}
+            />
+          ) : !shown.length && (activeFilters > 0 || !!query) ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <CircleCheck />
+                </EmptyMedia>
+                <EmptyTitle>{t("tasks:filterBar.noMatches")}</EmptyTitle>
+              </EmptyHeader>
+            </Empty>
+          ) : view === "board" ? (
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCorners}
+              accessibility={{
+                screenReaderInstructions: {
+                  draggable: t("tasks:board.keyboardInstructions"),
+                },
+              }}
+              onDragStart={({ active }) => setActiveId(String(active.id))}
+              onDragEnd={onDragEnd}
+              onDragCancel={() => setActiveId(null)}
+            >
+              {!tasks.length && (
+                <p className="sr-only">{t("workspace:myWork.empty")}</p>
+              )}
+              <BoardColumns isDragging={activeId !== null}>
+                {visibleBuckets.map((bucket) => {
+                  const items = shown.filter(
+                    (task) => taskBucket(task) === bucket,
+                  );
+                  return (
+                    <AssignedLane
+                      key={bucket}
+                      bucket={bucket}
+                      label={label(bucket)}
+                      count={items.length}
                     >
-                      <SelectValue>
-                        {projectFilter === "all"
-                          ? "Tous les projets"
-                          : (projectOptions.find((p) => p.id === projectFilter)
-                              ?.name ?? projectFilter)}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">Tous les projets</SelectItem>
-                      {projectOptions.map((project) => (
-                        <SelectItem key={project.id} value={project.id}>
-                          {project.name}
-                        </SelectItem>
+                      {items.map((task) => (
+                        <AssignedCard
+                          key={task.id}
+                          task={task}
+                          canMove={
+                            !updating &&
+                            columns.get(task.projectId) !== undefined &&
+                            editable.has(task.workspaceId)
+                          }
+                        />
                       ))}
-                    </SelectContent>
-                  </Select>
-
-                  <Select
-                    value={priorityFilter}
-                    onValueChange={(value) => setPriorityFilter(value)}
+                    </AssignedLane>
+                  );
+                })}
+              </BoardColumns>
+              <DragOverlay>
+                {activeTask && (
+                  <div
+                    className={cn(
+                      boardCardClass(taskBucket(activeTask) === "done", true),
+                      "ring-2 ring-ring/35",
+                    )}
                   >
-                    <SelectTrigger
-                      size="sm"
-                      className="w-auto text-xs font-medium"
-                    >
-                      <SelectValue>
-                        {priorityFilter === "all"
-                          ? "Toutes les priorites"
-                          : priorityFilter}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">Toutes les priorites</SelectItem>
-                      <SelectItem value="urgent">Urgent</SelectItem>
-                      <SelectItem value="high">High</SelectItem>
-                      <SelectItem value="medium">Medium</SelectItem>
-                      <SelectItem value="low">Low</SelectItem>
-                      <SelectItem value="no-priority">No priority</SelectItem>
-                    </SelectContent>
-                  </Select>
-
-                  <Select
-                    value={sortMode}
-                    onValueChange={(value) => setSortMode(value as SortMode)}
-                  >
-                    <SelectTrigger
-                      size="sm"
-                      className="w-auto text-xs font-medium"
-                    >
-                      <SelectValue>
-                        {sortMode === "updated_desc"
-                          ? "Derniere MAJ"
-                          : sortMode === "due_asc"
-                            ? "Echeance"
-                            : "Priorite"}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="updated_desc">Derniere MAJ</SelectItem>
-                      <SelectItem value="due_asc">Echeance</SelectItem>
-                      <SelectItem value="priority_desc">Priorite</SelectItem>
-                    </SelectContent>
-                  </Select>
-
-                  <button
-                    type="button"
-                    title={
-                      hideDone
-                        ? "Afficher les terminees"
-                        : "Masquer les terminees"
-                    }
-                    className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors ${
-                      hideDone
-                        ? "border-border bg-accent text-foreground"
-                        : "border-border bg-background text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                    }`}
-                    onClick={() => setHideDone((value) => !value)}
-                  >
-                    <CircleCheck className="size-3.5" />
-                    {hideDone && <EyeOff className="size-3" />}
-                  </button>
-
-                  <button
-                    type="button"
-                    title={
-                      hideBacklog ? "Afficher le backlog" : "Masquer le backlog"
-                    }
-                    className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors ${
-                      hideBacklog
-                        ? "border-border bg-accent text-foreground"
-                        : "border-border bg-background text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                    }`}
-                    onClick={() => setHideBacklog((value) => !value)}
-                  >
-                    <Archive className="size-3.5" />
-                    {hideBacklog && <EyeOff className="size-3" />}
-                  </button>
-
-                  <span className="text-muted-foreground text-[11px] ml-1">
-                    {filteredAndSortedTasks.length} tache(s)
-                  </span>
-                </div>
-
-                <div className="inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors ${
-                      viewMode === "kanban"
-                        ? "bg-accent text-foreground"
-                        : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                    }`}
-                    onClick={() => setViewMode("kanban")}
-                  >
-                    <Layers className="h-3 w-3" />
-                    Kanban
-                  </button>
-                  <button
-                    type="button"
-                    className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors ${
-                      viewMode === "list"
-                        ? "bg-accent text-foreground"
-                        : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                    }`}
-                    onClick={() => setViewMode("list")}
-                  >
-                    <ListIcon className="h-3 w-3" />
-                    Liste
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-1 overflow-hidden">
-            {isLoading ? (
-              <div className="p-4">
-                <Card>
-                  <CardContent className="py-8 text-sm text-muted-foreground">
-                    Chargement...
-                  </CardContent>
-                </Card>
-              </div>
-            ) : filteredAndSortedTasks.length === 0 ? (
-              <div className="p-4">
-                <Card>
-                  <CardContent className="py-10 text-center">
-                    <p className="text-sm font-medium">
-                      Aucune tache a afficher
-                    </p>
-                    <p className="mt-1 text-muted-foreground text-xs">
-                      Essaie de retirer des filtres ou d'afficher les terminees.
-                    </p>
-                  </CardContent>
-                </Card>
-              </div>
-            ) : viewMode === "kanban" ? (
-              <div className="p-4 w-full overflow-auto">
-                <DndContext
-                  collisionDetection={closestCorners}
-                  sensors={sensors}
-                  onDragStart={handleDragStart}
-                  onDragEnd={handleDragEnd}
-                  onDragCancel={() => setActiveTaskId(null)}
-                >
-                  <div className="flex h-full flex-1 gap-4 overflow-x-visible pb-4">
-                    {BUCKETS.filter(
-                      (bucket) =>
-                        !(hideDone && bucket.id === "done") &&
-                        !(hideBacklog && bucket.id === "backlog"),
-                    ).map((bucket) => (
-                      <div
-                        key={bucket.id}
-                        className="group relative flex h-full min-w-80 w-full flex-1 flex-col rounded-xl border border-border/70 bg-muted/40 shadow-xs/5 transition-all duration-300 ease-out hover:border-border/90 dark:bg-card/90"
-                      >
-                        <div className="shrink-0 border-b border-border/60 px-3 py-2">
-                          <div className="flex items-center justify-between">
-                            <div className="flex min-w-0 items-center gap-2 text-sm font-medium">
-                              {getColumnIcon(COLUMN_ICON_BY_BUCKET[bucket.id])}
-                              <span className="truncate">{bucket.label}</span>
-                            </div>
-                            <Badge variant="secondary">
-                              {grouped[bucket.id].length}
-                            </Badge>
-                          </div>
-                        </div>
-                        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 py-1 [-webkit-overflow-scrolling:touch]">
-                          <DroppableBucket bucket={bucket.id}>
-                            <SortableContext
-                              items={grouped[bucket.id].map((task) => task.id)}
-                              strategy={verticalListSortingStrategy}
-                            >
-                              <div className="flex flex-col gap-2">
-                                {grouped[bucket.id].map((task) => (
-                                  <DraggableTaskCard
-                                    key={task.id}
-                                    task={task}
-                                  />
-                                ))}
-                              </div>
-                            </SortableContext>
-                          </DroppableBucket>
-                        </div>
-                      </div>
-                    ))}
+                    <CardDetails task={activeTask} />
                   </div>
-                  <DragOverlay>
-                    {activeTask ? (
-                      <div className="w-[280px] rounded-md border bg-card p-2 shadow-xl">
-                        <div className="line-clamp-2 text-sm font-medium">
-                          {activeTask.title}
-                        </div>
-                        <div className="mt-1 text-xs text-muted-foreground">
-                          {activeTask.workspaceName} · {activeTask.projectName}
-                        </div>
-                        <div className="mt-1 text-xs text-muted-foreground">
-                          {activeTask.projectSlug.toUpperCase()}-
-                          {activeTask.number ?? "?"}
-                        </div>
-                      </div>
-                    ) : null}
-                  </DragOverlay>
-                </DndContext>
-              </div>
-            ) : (
-              <div className="w-full h-full overflow-auto bg-muted/20">
-                <div className="divide-y divide-border/50">
-                  {BUCKETS.filter(
-                    (bucket) =>
-                      !(hideDone && bucket.id === "done") &&
-                      !(hideBacklog && bucket.id === "backlog"),
-                  ).map((bucket) => {
-                    const bucketTasks = grouped[bucket.id];
-
-                    return (
-                      <div
-                        key={bucket.id}
-                        className={cn(
-                          "border-b border-border/50 transition-all duration-200 overflow-auto",
-                        )}
-                      >
-                        <div className="flex items-center justify-between py-2 px-4 bg-muted/60 border-b border-border/50">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedSections((prev) => ({
-                                ...prev,
-                                [bucket.id]: !prev[bucket.id],
-                              }))
-                            }
-                            className="flex items-center gap-2 text-sm font-medium text-foreground hover:text-foreground transition-colors"
-                          >
-                            <ChevronRight
-                              className={cn(
-                                "w-3 h-3 transition-transform",
-                                expandedSections[bucket.id] && "rotate-90",
-                              )}
-                            />
-                            <div className="flex items-center gap-2 h-4">
-                              {getColumnIcon(COLUMN_ICON_BY_BUCKET[bucket.id])}
-                              <div className="flex items-center gap-1">
-                                <span className="mt-1 mr-1">
-                                  {bucket.label}
-                                </span>
-                                <span className="text-xs text-muted-foreground mt-0.5">
-                                  {bucketTasks.length}
-                                </span>
-                              </div>
-                            </div>
-                          </button>
-                        </div>
-
-                        {expandedSections[bucket.id] && (
-                          <div className="bg-card">
-                            {bucketTasks.length === 0 ? (
-                              <div className="py-6 px-4 text-center text-xs text-muted-foreground">
-                                Aucune tache
-                              </div>
-                            ) : (
-                              bucketTasks.map((task) => (
-                                <Link
-                                  key={task.id}
-                                  to="/dashboard/workspace/$workspaceId/project/$projectId/task/$taskId"
-                                  params={{
-                                    workspaceId: task.workspaceId,
-                                    projectId: task.projectId,
-                                    taskId: task.id,
-                                  }}
-                                  className="group flex items-center gap-3 px-4 py-1.5 border-b border-border/50 transition-colors hover:bg-accent/60"
-                                >
-                                  <div className="text-xs font-mono text-muted-foreground shrink-0">
-                                    {task.projectSlug.toUpperCase()}-
-                                    {task.number ?? "?"}
-                                  </div>
-
-                                  <div className="flex-1 min-w-0 flex items-center gap-2">
-                                    <span className="text-sm text-foreground truncate">
-                                      {task.title}
-                                    </span>
-                                  </div>
-
-                                  <div className="flex items-center gap-2 shrink-0 text-xs text-muted-foreground">
-                                    <span className="truncate max-w-32">
-                                      {task.projectName}
-                                    </span>
-                                    <span className="text-muted-foreground/50">
-                                      ·
-                                    </span>
-                                    <span className="truncate max-w-32">
-                                      {task.workspaceName}
-                                    </span>
-                                  </div>
-
-                                  {task.dueDate && (
-                                    <div className="flex items-center gap-1 text-[10px] px-2 py-1 rounded shrink-0 text-muted-foreground">
-                                      <CalendarDays className="w-3 h-3" />
-                                      <span>
-                                        {new Date(
-                                          task.dueDate,
-                                        ).toLocaleDateString()}
-                                      </span>
-                                    </div>
-                                  )}
-
-                                  {task.priority &&
-                                    task.priority !== "no-priority" && (
-                                      <div className="shrink-0 text-xs text-muted-foreground">
-                                        {task.priority}
-                                      </div>
-                                    )}
-                                </Link>
-                              ))
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
+                )}
+              </DragOverlay>
+            </DndContext>
+          ) : (
+            <div className="h-full w-full overflow-auto bg-muted/20">
+              {visibleBuckets.map((bucket) => (
+                <AssignedListSection
+                  key={bucket}
+                  bucket={bucket}
+                  label={label(bucket)}
+                  tasks={shown.filter((task) => taskBucket(task) === bucket)}
+                />
+              ))}
+            </div>
+          )}
         </div>
-      </WorkspaceLayout>
+      </Layout.Content>
     </>
   );
 }

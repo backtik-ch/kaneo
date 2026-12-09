@@ -1,7 +1,7 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { LogOut, Settings } from "lucide-react";
+import { LogOut, Settings, LogOutIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useShortcut } from "@/lib/shortcuts/use-shortcut";
 import { useAuth } from "@/components/providers/auth-provider/hooks/use-auth";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import useSignOut from "@/hooks/mutations/use-sign-out";
 import useGetConfig from "@/hooks/queries/config/use-get-config";
+import { getInitials } from "@/lib/get-initials";
 import { toast } from "@/lib/toast";
 import useProjectStore from "@/store/project";
 
@@ -25,20 +26,16 @@ export function UserAvatar() {
   const { mutateAsync: signOut, isPending } = useSignOut(
     config?.customOAuthLogoutUrl,
   );
-  const queryClient = useQueryClient();
   const { setProject } = useProjectStore();
   const navigate = useNavigate();
-
-  if (!user) {
-    return null;
-  }
 
   const handleSignOut = async () => {
     try {
       await signOut();
-      queryClient.clear();
       setProject(undefined);
-      toast.success(t("navigation:userMenu.signedOutSuccess"));
+      toast.success(t("navigation:userMenu.signedOutSuccess"), {
+        icon: LogOutIcon,
+      });
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -48,17 +45,17 @@ export function UserAvatar() {
     }
   };
 
+  useShortcut("logOut", () => void handleSignOut(), { enabled: Boolean(user) });
+
+  if (!user) {
+    return null;
+  }
+
   const handleSettings = () => {
     navigate({ to: "/dashboard/settings/account/information" });
   };
 
-  const initials = user.name
-    ? user.name
-        .split(" ")
-        .map((n) => n[0])
-        .join("")
-        .toUpperCase()
-    : user.email?.substring(0, 2).toUpperCase() || "U";
+  const initials = getInitials(user.name || user.email, "UN");
 
   return (
     <DropdownMenu>
@@ -66,9 +63,9 @@ export function UserAvatar() {
         <Button
           variant="ghost"
           size="icon"
-          className="h-7 w-7 rounded-full p-0 hover:bg-sidebar-accent/70"
+          className="h-8 w-8 rounded-full p-0 hover:bg-sidebar-accent/70"
         >
-          <Avatar className="h-7 w-7">
+          <Avatar className="h-8 w-8">
             <AvatarImage src={user.image ?? ""} alt={user.name || ""} />
             <AvatarFallback className="text-xs font-medium border border-border/30">
               {initials}

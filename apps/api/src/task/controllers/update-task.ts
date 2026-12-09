@@ -1,14 +1,19 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, getTableColumns, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import db from "../../database";
-import { columnTable, taskTable } from "../../database/schema";
+import { columnTable, projectTable, taskTable } from "../../database/schema";
 import { publishEvent } from "../../events";
-import { deleteOrphanedAssets } from "../../storage/cleanup-assets";
 import {
-  assertTaskCanLeaveProject,
-  lockTaskInProject,
-} from "../../task-relation/hierarchy";
+  publishTaskMutation,
+  recordTaskMutation,
+} from "./task-mutation-effects";
+import {
+  assertAssignableUser,
+  getProjectWorkspaceId,
+} from "../../utils/assert-assignable-user";
+import { boardDescription, descriptionDeferred } from "../description-pages";
 import { assertValidTaskStatus } from "../validate-task-fields";
+import { assertTaskPosition } from "./next-task-position";
 
 async function updateTask(
   id: string,
@@ -17,15 +22,30 @@ async function updateTask(
   startDate: Date | undefined,
   dueDate: Date | undefined,
   projectId: string,
-  description: string,
+  description: string | undefined,
   priority: string,
   position: number,
   userId?: string,
   currentUserId?: string,
 ) {
-  const existingTask = await db.query.taskTable.findFirst({
-    where: eq(taskTable.id, id),
-  });
+  assertTaskPosition(position);
+
+  let [existingTask] = await db
+    .select({
+      id: taskTable.id,
+      title: taskTable.title,
+      priority: taskTable.priority,
+      userId: taskTable.userId,
+      dueDate: taskTable.dueDate,
+      description:
+        description === undefined ? sql<null>`null` : taskTable.description,
+      status: taskTable.status,
+      position: taskTable.position,
+      projectId: taskTable.projectId,
+    })
+    .from(taskTable)
+    .where(eq(taskTable.id, id))
+    .limit(1);
 
   if (!existingTask) {
     throw new HTTPException(404, {
@@ -33,7 +53,23 @@ async function updateTask(
     });
   }
 
+  if (projectId !== existingTask.projectId) {
+    throw new HTTPException(400, {
+      message: "Use the task move endpoint to move tasks between projects",
+    });
+  }
+
   await assertValidTaskStatus(status, projectId);
+
+  const normalizedUserId = userId?.trim() || undefined;
+
+  if (normalizedUserId && normalizedUserId !== existingTask.userId) {
+    await assertAssignableUser(
+      normalizedUserId,
+      await getProjectWorkspaceId(projectId),
+      projectId,
+    );
+  }
 
   const column = await db.query.columnTable.findFirst({
     where: and(
@@ -42,11 +78,44 @@ async function updateTask(
     ),
   });
 
+  const initialPosition = existingTask.position;
+  const initialStatus = existingTask.status;
   const updatedTask = await db.transaction(async (tx) => {
-    if (existingTask.projectId !== projectId)
-      await assertTaskCanLeaveProject(tx, id, existingTask.projectId);
-    else await lockTaskInProject(tx, id, existingTask.projectId);
-    const [updated] = await tx
+    const [project] = await tx
+      .select({ id: projectTable.id })
+      .from(projectTable)
+      .where(eq(projectTable.id, projectId))
+      .for("update");
+    if (!project)
+      throw new HTTPException(404, { message: "Project not found" });
+    const [locked] = await tx
+      .select({
+        id: taskTable.id,
+        title: taskTable.title,
+        priority: taskTable.priority,
+        userId: taskTable.userId,
+        dueDate: taskTable.dueDate,
+        description:
+          description === undefined ? sql<null>`null` : taskTable.description,
+        status: taskTable.status,
+        columnId: taskTable.columnId,
+        position: taskTable.position,
+        projectId: taskTable.projectId,
+      })
+      .from(taskTable)
+      .where(and(eq(taskTable.id, id), eq(taskTable.projectId, projectId)))
+      .for("update");
+    if (!locked)
+      throw new HTTPException(409, {
+        message: "Task changed projects; retry the update",
+      });
+    if (locked.position !== initialPosition || locked.status !== initialStatus)
+      throw new HTTPException(409, {
+        message: "Task order changed; refresh before updating",
+      });
+    existingTask = locked;
+
+    const [task] = await tx
       .update(taskTable)
       .set({
         title,
@@ -58,11 +127,22 @@ async function updateTask(
         description,
         priority,
         position,
-        userId: userId || null,
+        userId: normalizedUserId ?? null,
       })
-      .where(eq(taskTable.id, id))
-      .returning();
-    return updated;
+      .where(and(eq(taskTable.id, id), eq(taskTable.projectId, projectId)))
+      .returning({
+        ...getTableColumns(taskTable),
+        description: boardDescription,
+        descriptionDeferred,
+      });
+    if (task)
+      await recordTaskMutation(
+        tx,
+        existingTask,
+        { title, dueDate: dueDate ?? null },
+        currentUserId,
+      );
+    return task;
   });
 
   if (!updatedTask) {
@@ -71,23 +151,15 @@ async function updateTask(
     });
   }
 
-  if (existingTask.status !== status) {
-    await publishEvent("task.status_changed", {
-      taskId: updatedTask.id,
-      projectId: updatedTask.projectId,
-      userId: currentUserId,
-      oldStatus: existingTask.status,
-      newStatus: status,
-      title: updatedTask.title,
-      assigneeId: updatedTask.userId,
-      type: "status_changed",
-    });
-
-    await publishEvent("task-relation.refresh", {
-      projectId: updatedTask.projectId,
-      userId: currentUserId,
-    });
-  }
+  await publishTaskMutation(
+    {
+      ...existingTask,
+      description:
+        description === undefined ? undefined : existingTask.description,
+    },
+    { ...updatedTask, description: description ?? updatedTask.description },
+    currentUserId,
+  );
 
   await publishEvent("task.updated", {
     taskId: updatedTask.id,
@@ -96,12 +168,6 @@ async function updateTask(
     status: updatedTask.status,
     userId: currentUserId,
   });
-
-  if (existingTask.description !== description) {
-    deleteOrphanedAssets(existingTask.description, description, {
-      taskId: id,
-    }).catch(() => {});
-  }
 
   return updatedTask;
 }

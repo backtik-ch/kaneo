@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { eq, inArray, sql } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vite-plus/test";
 import db, { schema } from "../../apps/api/src/database";
 import { createApp } from "../../apps/api/src/index";
 import moveTask from "../../apps/api/src/task/controllers/move-task";
@@ -131,7 +131,7 @@ describe("API integration: task hierarchy", () => {
       .values({ title: "Private", projectId: project.id, status: "to-do" })
       .returning();
     for (const type of ["subtask", "related", "blocks"])
-      expect((await link(source.id, target.id, type)).status).toBe(403);
+      expect((await link(source.id, target.id, type)).status).toBe(404);
   });
 
   it("allows related and blocking links alongside the parent-child link", async () => {
@@ -218,7 +218,7 @@ describe("API integration: task hierarchy", () => {
         undefined,
         user.id,
       ),
-    ).rejects.toThrow(/Detach/);
+    ).rejects.toThrow(/Use the task move endpoint/);
     expect(
       (
         await db.query.taskTable.findFirst({
@@ -231,61 +231,63 @@ describe("API integration: task hierarchy", () => {
 
 describe("task hierarchy migration preflight", () => {
   const migration = readFileSync(
-    new URL("../../apps/api/drizzle/0031_task_hierarchy.sql", import.meta.url),
+    new URL(
+      "../../apps/api/drizzle/0074_backtik_compatibility.sql",
+      import.meta.url,
+    ),
     "utf8",
   );
-  it.each([
-    "multiple parents",
-    "cycle",
-    "different projects",
-  ])("rejects legacy %s without deleting links", async (scenario) => {
-    const {
-      workspace,
-      tasks: [a, b, c],
-    } = await setup();
-    let otherId = c.id;
-    if (scenario === "different projects") {
-      const { project } = await createProjectFixture({
-        workspaceId: workspace.id,
-      });
-      const [other] = await db
-        .insert(schema.taskTable)
-        .values({
-          title: "Other project",
-          projectId: project.id,
-          status: "to-do",
-        })
-        .returning();
-      otherId = other.id;
-    }
-    await expect(
-      db.transaction(async (tx) => {
-        await tx.execute(sql`DROP INDEX task_relation_single_parent_idx`);
-        const pairs =
-          scenario === "multiple parents"
-            ? [
-                [a.id, b.id],
-                [c.id, b.id],
-              ]
-            : scenario === "cycle"
+  it.each(["multiple parents", "cycle", "different projects"])(
+    "rejects legacy %s without deleting links",
+    async (scenario) => {
+      const {
+        workspace,
+        tasks: [a, b, c],
+      } = await setup();
+      let otherId = c.id;
+      if (scenario === "different projects") {
+        const { project } = await createProjectFixture({
+          workspaceId: workspace.id,
+        });
+        const [other] = await db
+          .insert(schema.taskTable)
+          .values({
+            title: "Other project",
+            projectId: project.id,
+            status: "to-do",
+          })
+          .returning();
+        otherId = other.id;
+      }
+      await expect(
+        db.transaction(async (tx) => {
+          await tx.execute(sql`DROP INDEX task_relation_single_parent_idx`);
+          const pairs =
+            scenario === "multiple parents"
               ? [
                   [a.id, b.id],
-                  [b.id, c.id],
-                  [c.id, a.id],
+                  [c.id, b.id],
                 ]
-              : [[a.id, otherId]];
-        await tx.insert(schema.taskRelationTable).values(
-          pairs.map(([sourceTaskId, targetTaskId]) => ({
-            sourceTaskId,
-            targetTaskId,
-            relationType: "subtask",
-          })),
-        );
-        await tx.execute(sql.raw(migration));
-      }),
-    ).rejects.toThrow(/Task hierarchy migration stopped/);
-    expect(await db.select().from(schema.taskTable)).toHaveLength(
-      scenario === "different projects" ? 5 : 4,
-    );
-  });
+              : scenario === "cycle"
+                ? [
+                    [a.id, b.id],
+                    [b.id, c.id],
+                    [c.id, a.id],
+                  ]
+                : [[a.id, otherId]];
+          await tx.insert(schema.taskRelationTable).values(
+            pairs.map(([sourceTaskId, targetTaskId]) => ({
+              sourceTaskId,
+              targetTaskId,
+              relationType: "subtask",
+            })),
+          );
+          await tx.execute(sql.raw(migration));
+        }),
+      ).rejects.toThrow(/Task hierarchy migration stopped/);
+      expect(await db.select().from(schema.taskTable)).toHaveLength(
+        scenario === "different projects" ? 5 : 4,
+      );
+    },
+  );
 });

@@ -1,3 +1,5 @@
+import type { TaskRecurrence } from "./recurrence";
+
 type TaskLabel = {
   id: string;
   name: string;
@@ -7,7 +9,7 @@ type TaskLabel = {
 type TaskExternalLink = {
   id: string;
   taskId: string;
-  integrationId: string;
+  integrationId: string | null;
   resourceType: string;
   externalId: string;
   url: string;
@@ -15,10 +17,9 @@ type TaskExternalLink = {
   metadata: Record<string, unknown> | null;
 };
 
-type ParentTask = {
-  id: string;
-  title: string;
-  number: number | null;
+type TaskCustomFieldValue = {
+  fieldId: string;
+  value: string | null;
 };
 
 type Task = {
@@ -26,10 +27,12 @@ type Task = {
   title: string;
   number: number | null;
   description: string | null;
+  descriptionDeferred?: boolean;
   status: string;
   priority: string | null;
   startDate: string | null;
   dueDate: string | null;
+  recurrence?: TaskRecurrence | null;
   position: number | null;
   createdAt: string;
   updatedAt?: string;
@@ -38,10 +41,13 @@ type Task = {
   assigneeName: string | null;
   assigneeImage?: string | null;
   projectId: string;
+  parentTask?: { id: string; number: number | null; title: string } | null;
   columnId?: string | null;
+  isSubtask?: boolean;
+  subtaskCounts?: { completed: number; total: number };
   labels?: TaskLabel[];
   externalLinks?: TaskExternalLink[];
-  parentTask?: ParentTask | null;
+  customFieldValues?: TaskCustomFieldValue[];
 };
 
 export default Task;

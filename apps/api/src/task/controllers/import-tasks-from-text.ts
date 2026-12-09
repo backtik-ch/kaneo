@@ -6,6 +6,9 @@ import {
   workspaceTable,
   workspaceUserTable,
 } from "../../database/schema";
+import { projectAccessCondition } from "../../project-access/project-access-condition";
+import { sendOutboundRequest } from "../../utils/outbound-request";
+import { importTasksBody } from "../schema";
 import type { ImportTask } from "./import-tasks";
 
 type AiImportPayload = {
@@ -64,7 +67,7 @@ function extractJsonFromText(text: string) {
 
 async function callGemini(
   notes: string,
-  userId: string,
+  accessibleRows: AiImportPlan["availableProjects"],
 ): Promise<AiImportPayload> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
@@ -72,27 +75,6 @@ async function callGemini(
       message: "GEMINI_API_KEY is not configured",
     });
   }
-
-  const accessibleRows = await db
-    .select({
-      workspaceId: workspaceTable.id,
-      workspaceName: workspaceTable.name,
-      projectId: projectTable.id,
-      projectName: projectTable.name,
-      projectSlug: projectTable.slug,
-    })
-    .from(workspaceUserTable)
-    .innerJoin(
-      workspaceTable,
-      eq(workspaceTable.id, workspaceUserTable.workspaceId),
-    )
-    .innerJoin(projectTable, eq(projectTable.workspaceId, workspaceTable.id))
-    .where(
-      and(
-        eq(workspaceUserTable.userId, userId),
-        isNull(projectTable.archivedAt),
-      ),
-    );
 
   if (accessibleRows.length === 0) {
     throw new HTTPException(400, {
@@ -126,12 +108,12 @@ async function callGemini(
   const workspaces = Array.from(workspaceMap.values());
   const prompt = buildPrompt(notes, workspaces);
 
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(DEFAULT_MODEL)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+  const response = await sendOutboundRequest(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(DEFAULT_MODEL)}:generateContent`,
     {
-      method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
       },
       body: JSON.stringify({
         systemInstruction: {
@@ -178,21 +160,17 @@ async function callGemini(
         },
       }),
     },
-  );
+    { readJson: true, timeoutMs: 60_000 },
+  ).catch(() => {
+    throw new HTTPException(502, { message: "Gemini request failed" });
+  });
 
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new HTTPException(502, {
-      message: `Gemini request failed: ${errorText}`,
-    });
-  }
-
-  const json = (await response.json()) as {
+  const json = response as {
     candidates?: Array<{
       content?: { parts?: Array<{ text?: string }> };
     }>;
   };
-  const content = json.candidates?.[0]?.content?.parts
+  const content = json?.candidates?.[0]?.content?.parts
     ?.map((part) => part.text ?? "")
     .join("\n");
 
@@ -211,7 +189,7 @@ async function callGemini(
     });
   }
 
-  const allowedWorkspace = workspaceMap.get(payload.workspaceId);
+  const allowedWorkspace = workspaceMap.get(payload?.workspaceId);
   const allowedProject = allowedWorkspace?.projects.find(
     (project) => project.id === payload.projectId,
   );
@@ -222,18 +200,25 @@ async function callGemini(
     });
   }
 
-  if (!Array.isArray(payload.tasks) || payload.tasks.length === 0) {
+  const tasks = importTasksBody.shape.tasks
+    .min(1)
+    .max(100)
+    .safeParse(payload?.tasks);
+  if (!tasks.success) {
     throw new HTTPException(400, {
       message: "Gemini did not return any task to import",
     });
   }
 
-  return payload;
+  return { ...payload, tasks: tasks.data };
 }
 
-async function importTasksFromText(notes: string, userId: string) {
-  const ai = await callGemini(notes, userId);
-  const accessibleRows = await db
+async function importTasksFromText(
+  notes: string,
+  userId: string,
+  canImportInWorkspace: (workspaceId: string) => Promise<boolean>,
+): Promise<AiImportPlan> {
+  const rows = await db
     .select({
       workspaceId: workspaceTable.id,
       workspaceName: workspaceTable.name,
@@ -251,38 +236,31 @@ async function importTasksFromText(notes: string, userId: string) {
       and(
         eq(workspaceUserTable.userId, userId),
         isNull(projectTable.archivedAt),
+        isNull(workspaceTable.archivedAt),
+        projectAccessCondition(userId, projectTable.id),
       ),
     );
-  const selectedProject = await db.query.projectTable.findFirst({
-    where: eq(projectTable.id, ai.projectId),
-    with: {
-      workspace: true,
-    },
-  });
-
-  if (!selectedProject?.workspace) {
-    throw new HTTPException(404, {
-      message: "Selected project not found",
-    });
+  const workspaceIds = [...new Set(rows.map(({ workspaceId }) => workspaceId))];
+  const allowed = await Promise.all(
+    workspaceIds.map(async (id) =>
+      (await canImportInWorkspace(id)) ? id : null,
+    ),
+  );
+  const accessibleRows = rows.filter(({ workspaceId }) =>
+    allowed.includes(workspaceId),
+  );
+  const ai = await callGemini(notes, accessibleRows);
+  const selectedProject = accessibleRows.find(
+    ({ projectId }) => projectId === ai.projectId,
+  );
+  if (!selectedProject) {
+    throw new HTTPException(404, { message: "Selected project not found" });
   }
-
-  const plan: AiImportPlan = {
-    workspaceId: selectedProject.workspace.id,
-    workspaceName: selectedProject.workspace.name,
-    projectId: selectedProject.id,
-    projectName: selectedProject.name,
-    projectSlug: selectedProject.slug,
+  return {
+    ...selectedProject,
     tasks: ai.tasks,
-    availableProjects: accessibleRows.map((row) => ({
-      workspaceId: row.workspaceId,
-      workspaceName: row.workspaceName,
-      projectId: row.projectId,
-      projectName: row.projectName,
-      projectSlug: row.projectSlug,
-    })),
+    availableProjects: accessibleRows,
   };
-
-  return plan;
 }
 
 export default importTasksFromText;

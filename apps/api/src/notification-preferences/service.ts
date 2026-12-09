@@ -9,6 +9,9 @@ import {
   workspaceUserTable,
 } from "../database/schema";
 import { assertPublicWebhookDestination } from "../plugins/generic-webhook/config";
+import { findInaccessibleProjectIds } from "../project-access/find-inaccessible-project-ids";
+import { projectAccessCondition } from "../project-access/project-access-condition";
+import { findHiddenRuleProjectIds } from "./find-hidden-rule-project-ids";
 import { decryptSecret, encryptSecret } from "./secrets";
 
 export type NotificationPreferenceProjectMode = "all" | "selected";
@@ -32,6 +35,11 @@ export type NotificationPreferenceResponse = {
   webhookUrl: string | null;
   webhookSecretConfigured: boolean;
   maskedWebhookSecret: string | null;
+  taskAssignmentEnabled: boolean;
+  taskCommentEnabled: boolean;
+  taskStatusChangeEnabled: boolean;
+  dueDateReminderEnabled: boolean;
+  dueDateReminderLeadTimeMinutes: number;
   workspaces: Array<{
     id: string;
     workspaceId: string;
@@ -62,6 +70,11 @@ export type UpdateNotificationPreferenceInput = {
   webhookEnabled?: boolean;
   webhookUrl?: string | null;
   webhookSecret?: string | null;
+  taskAssignmentEnabled?: boolean;
+  taskCommentEnabled?: boolean;
+  taskStatusChangeEnabled?: boolean;
+  dueDateReminderEnabled?: boolean;
+  dueDateReminderLeadTimeMinutes?: number;
 };
 
 export type UpsertWorkspaceRuleInput = {
@@ -126,10 +139,12 @@ async function assertWorkspaceMembership(userId: string, workspaceId: string) {
 }
 
 export async function validateProjectSelection(
+  userId: string,
   workspaceId: string,
   selectedProjectIds: string[],
+  hiddenProjectIds: string[] = [],
 ) {
-  if (selectedProjectIds.length === 0) {
+  if (selectedProjectIds.length === 0 && hiddenProjectIds.length === 0) {
     throw new HTTPException(400, {
       message: "Select at least one project for selected project mode",
     });
@@ -142,10 +157,11 @@ export async function validateProjectSelection(
       and(
         eq(projectTable.workspaceId, workspaceId),
         inArray(projectTable.id, selectedProjectIds),
+        projectAccessCondition(userId, projectTable.id),
       ),
     );
 
-  if (projects.length !== selectedProjectIds.length) {
+  if (projects.length !== new Set(selectedProjectIds).size) {
     throw new HTTPException(400, {
       message: "One or more selected projects are invalid",
     });
@@ -177,6 +193,14 @@ export async function getNotificationPreferences(
     },
     orderBy: (table, { asc }) => [asc(table.createdAt)],
   });
+  const hiddenProjectIds = new Set(
+    await findInaccessibleProjectIds(
+      userId,
+      rules.flatMap((rule) =>
+        rule.selectedProjects.map((project) => project.projectId),
+      ),
+    ),
+  );
 
   return {
     emailAddress,
@@ -201,6 +225,12 @@ export async function getNotificationPreferences(
     webhookUrl: decryptedPreference?.webhookUrl ?? null,
     webhookSecretConfigured: Boolean(decryptedPreference?.webhookSecret),
     maskedWebhookSecret: maskValue(decryptedPreference?.webhookSecret),
+    taskAssignmentEnabled: preference?.taskAssignmentEnabled ?? true,
+    taskCommentEnabled: preference?.taskCommentEnabled ?? true,
+    taskStatusChangeEnabled: preference?.taskStatusChangeEnabled ?? true,
+    dueDateReminderEnabled: preference?.dueDateReminderEnabled ?? true,
+    dueDateReminderLeadTimeMinutes:
+      preference?.dueDateReminderLeadTimeMinutes ?? 1440,
     workspaces: rules.map((rule) => ({
       id: rule.id,
       workspaceId: rule.workspaceId,
@@ -212,9 +242,9 @@ export async function getNotificationPreferences(
       webhookEnabled: rule.webhookEnabled ?? false,
       projectMode:
         rule.projectMode === "selected" ? "selected" : ("all" as const),
-      selectedProjectIds: rule.selectedProjects.map(
-        (project) => project.projectId,
-      ),
+      selectedProjectIds: rule.selectedProjects
+        .map((project) => project.projectId)
+        .filter((projectId) => !hiddenProjectIds.has(projectId)),
       createdAt: rule.createdAt,
       updatedAt: rule.updatedAt,
     })),
@@ -379,6 +409,20 @@ export async function updateNotificationPreferences(
       input.webhookSecret === undefined
         ? (existing?.webhookSecret ?? null)
         : (encryptSecret(webhookSecret) ?? null),
+    taskAssignmentEnabled:
+      input.taskAssignmentEnabled ?? existing?.taskAssignmentEnabled ?? true,
+    taskCommentEnabled:
+      input.taskCommentEnabled ?? existing?.taskCommentEnabled ?? true,
+    taskStatusChangeEnabled:
+      input.taskStatusChangeEnabled ??
+      existing?.taskStatusChangeEnabled ??
+      true,
+    dueDateReminderEnabled:
+      input.dueDateReminderEnabled ?? existing?.dueDateReminderEnabled ?? true,
+    dueDateReminderLeadTimeMinutes:
+      input.dueDateReminderLeadTimeMinutes ??
+      existing?.dueDateReminderLeadTimeMinutes ??
+      1440,
   };
 
   if (existing) {
@@ -482,8 +526,20 @@ export async function upsertWorkspaceRule(
 ): Promise<NotificationPreferenceResponse> {
   await assertWorkspaceMembership(userId, workspaceId);
 
+  const hiddenProjectIds =
+    input.projectMode === "selected"
+      ? await findHiddenRuleProjectIds(userId, workspaceId)
+      : [];
+  const visibleProjectIds = (input.selectedProjectIds ?? []).filter(
+    (projectId) => !hiddenProjectIds.includes(projectId),
+  );
   if (input.projectMode === "selected") {
-    await validateProjectSelection(workspaceId, input.selectedProjectIds ?? []);
+    await validateProjectSelection(
+      userId,
+      workspaceId,
+      visibleProjectIds,
+      hiddenProjectIds,
+    );
   }
 
   const preference = await db.query.userNotificationPreferenceTable.findFirst({
@@ -585,11 +641,13 @@ export async function upsertWorkspaceRule(
 
   if (input.projectMode === "selected") {
     await db.insert(userNotificationWorkspaceProjectTable).values(
-      (input.selectedProjectIds ?? []).map((projectId) => ({
-        workspaceId,
-        workspaceRuleId,
-        projectId,
-      })),
+      [...new Set([...visibleProjectIds, ...hiddenProjectIds])].map(
+        (projectId) => ({
+          workspaceId,
+          workspaceRuleId,
+          projectId,
+        }),
+      ),
     );
   }
 

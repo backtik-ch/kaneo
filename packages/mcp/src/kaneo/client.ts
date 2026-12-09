@@ -17,6 +17,10 @@ export class KaneoClient {
     this.auth = options.auth;
   }
 
+  get usingApiKey() {
+    return this.auth.usingApiKey;
+  }
+
   private async authorizedFetch(
     path: string,
     init?: RequestInit,
@@ -36,7 +40,9 @@ export class KaneoClient {
       : timeoutSignal;
     const res = await fetch(url, { ...init, headers, signal });
 
-    if (res.status === 401 && !didRetry) {
+    // With a static API key there is nothing to refresh, so surface the 401
+    // instead of looping back into the interactive device flow.
+    if (res.status === 401 && !didRetry && !this.auth.usingApiKey) {
       await this.auth.clearToken();
       return this.authorizedFetch(path, init, true);
     }
@@ -69,7 +75,14 @@ export class KaneoClient {
       } else {
         detail = `HTTP ${res.status}`;
       }
-      throw new Error(`${path}: ${detail}`);
+      const code =
+        typeof body === "object" &&
+        body !== null &&
+        "code" in body &&
+        typeof (body as { code: unknown }).code === "string"
+          ? ` (${(body as { code: string }).code})`
+          : "";
+      throw new Error(`${path}: ${detail}${code}`);
     }
     return body as T;
   }

@@ -1,9 +1,12 @@
+import {
+  linkedTaskScope,
+  withIntegrationTask,
+} from "../../github/services/integration-task-scope";
 import { publishEvent } from "../../../events";
 import type { GitHubConfig } from "../config";
 import { createOrUpdateExternalLink } from "../services/link-manager";
 import {
   findAllIntegrationsByRepo,
-  findTaskByBranchInWorkspace,
   findTaskByNumber,
   isTaskInFinalState,
   updateTaskStatus,
@@ -12,6 +15,7 @@ import { extractTaskNumberFromBranch } from "../utils/branch-matcher";
 import { resolveTargetStatus } from "../utils/resolve-column";
 
 type PushPayload = {
+  after?: string;
   ref: string;
   head_commit?: {
     id: string;
@@ -19,7 +23,9 @@ type PushPayload = {
     author?: { name: string };
     timestamp: string;
   };
+  installation?: { id: number };
   repository: {
+    id: number;
     owner: { login: string };
     name: string;
     html_url: string;
@@ -37,7 +43,15 @@ const PROTECTED_BRANCHES = [
 export async function handlePush(payload: PushPayload) {
   const { ref, repository, head_commit } = payload;
 
-  const branchName = ref.replace("refs/heads/", "");
+  if (/^0+$/.test(payload.after ?? "")) {
+    return;
+  }
+
+  if (!ref.startsWith("refs/heads/")) {
+    return;
+  }
+
+  const branchName = ref.slice("refs/heads/".length);
   console.log(`[Push] Processing branch: ${branchName}`);
 
   if (PROTECTED_BRANCHES.includes(branchName)) {
@@ -45,10 +59,7 @@ export async function handlePush(payload: PushPayload) {
     return;
   }
 
-  const integrations = await findAllIntegrationsByRepo(
-    repository.owner.login,
-    repository.name,
-  );
+  const integrations = await findAllIntegrationsByRepo(payload, true);
 
   if (integrations.length === 0) {
     console.log(
@@ -61,117 +72,116 @@ export async function handlePush(payload: PushPayload) {
     `[Push] Found ${integrations.length} integration(s) for this repo`,
   );
 
+  const candidates = [];
   for (const integration of integrations) {
-    if (!integration.project && !integration.workspaceId) {
-      continue;
-    }
-
+    if (!integration.project) continue;
     const config = JSON.parse(integration.config) as GitHubConfig;
-    const projectSlug = integration.project?.slug ?? "";
-    console.log(
-      `[Push] Trying project: ${projectSlug}, pattern: ${config.branchPattern}`,
+    const number = extractTaskNumberFromBranch(
+      branchName,
+      config,
+      integration.project.slug,
     );
-
-    const taskNumber =
-      integration.projectId !== null
-        ? extractTaskNumberFromBranch(branchName, config, projectSlug)
-        : null;
-
-    if (!taskNumber && !integration.workspaceId) {
-      console.log(
-        `[Push] Could not extract task number from branch: ${branchName} (pattern: ${config.branchPattern}, slug: ${projectSlug})`,
-      );
-      continue;
-    }
-
-    console.log(
-      `[Push] Extracted task number: ${taskNumber ?? "workspace-lookup"} for project ${projectSlug || "workspace"}`,
-    );
-
-    let resolvedProjectId = integration.projectId;
-    let task =
-      integration.projectId !== null && taskNumber !== null
-        ? await findTaskByNumber(integration.projectId, taskNumber)
-        : null;
-
-    if (!task && integration.workspaceId) {
-      const matched = await findTaskByBranchInWorkspace(
-        integration.workspaceId,
-        branchName,
-        config,
-        extractTaskNumberFromBranch,
-      );
-
-      if (matched) {
-        task = matched.task;
-        resolvedProjectId = matched.projectId;
-      }
-    }
-
-    if (!task) {
-      console.log(
-        `[Push] Task #${taskNumber} not found in project/workspace for integration ${integration.id}`,
-      );
-      continue;
-    }
-
+    if (!number) continue;
+    const task = await findTaskByNumber(integration.projectId, number);
+    if (task) candidates.push({ integration, config, task });
+  }
+  const defaults = candidates.filter(
+    ({ integration }) => integration.projectId === integration.defaultProjectId,
+  );
+  const eligible =
+    new Set(candidates.map(({ integration }) => integration.id)).size === 1 &&
+    defaults.length
+      ? defaults
+      : candidates;
+  if (eligible.length !== 1) return;
+  for (const { integration, config, task } of eligible) {
     console.log(
       `[Push] Found task: ${task.id}, current status: ${task.status}`,
     );
 
-    await createOrUpdateExternalLink({
-      taskId: task.id,
-      integrationId: integration.id,
-      resourceType: "branch",
-      externalId: branchName,
-      url: `${repository.html_url}/tree/${branchName}`,
-      title: branchName,
-      metadata: {
-        lastCommit: head_commit
-          ? {
-              sha: head_commit.id,
-              message: head_commit.message,
-              author: head_commit.author?.name,
-              timestamp: head_commit.timestamp,
-            }
-          : null,
-      },
-    });
-
-    const targetStatus = await resolveTargetStatus(
-      resolvedProjectId ?? task.projectId,
-      "branch_push",
-      config.statusTransitions?.onBranchPush || "in-progress",
-    );
-    console.log(
-      `[Push] Target status: ${targetStatus}, current: ${task.status}`,
-    );
-
-    const isTaskFinal = await isTaskInFinalState(task);
-
-    if (task.status !== targetStatus && !isTaskFinal) {
-      console.log(
-        `[Push] Updating task ${task.id} status from ${task.status} to ${targetStatus}`,
-      );
-      const statusResult = await updateTaskStatus(task.id, targetStatus);
-      if (
-        statusResult.applied &&
-        statusResult.before.status !== statusResult.after.status
-      ) {
-        await publishEvent("task.status_changed", {
-          taskId: statusResult.after.id,
-          projectId: statusResult.after.projectId,
-          userId: null,
-          oldStatus: statusResult.before.status,
-          newStatus: statusResult.after.status,
-          title: statusResult.after.title,
-          assigneeId: statusResult.after.userId,
-          type: "status_changed",
+    const taskId = task.id;
+    await withIntegrationTask(
+      taskId,
+      integration,
+      async (database, afterCommit) => {
+        const current = await database.query.taskTable.findFirst({
+          where: linkedTaskScope(taskId, integration.projectId),
         });
-      }
-    } else {
-      console.log(`[Push] Skipping status update - already ${task.status}`);
-    }
+        if (!current) return;
+        const task = current;
+        const branchLink = await createOrUpdateExternalLink(
+          {
+            taskId: task.id,
+            integrationId: integration.id,
+            resourceType: "branch",
+            externalId: branchName,
+            url: `${repository.html_url}/tree/${branchName}`,
+            title: branchName,
+            metadata: {
+              lastCommit: head_commit
+                ? {
+                    sha: head_commit.id,
+                    message: head_commit.message,
+                    author: head_commit.author?.name,
+                    timestamp: head_commit.timestamp,
+                  }
+                : null,
+            },
+          },
+          database,
+        );
+
+        const targetStatus = await resolveTargetStatus(
+          integration.projectId,
+          "branch_push",
+          config.statusTransitions?.onBranchPush || "in-progress",
+          database,
+        );
+        console.log(
+          `[Push] Target status: ${targetStatus}, current: ${task.status}`,
+        );
+
+        const canMove =
+          branchLink.created || !(await isTaskInFinalState(task, database));
+
+        if (task.status !== targetStatus && canMove) {
+          console.log(
+            `[Push] Updating task ${task.id} status from ${task.status} to ${targetStatus}`,
+          );
+          const statusResult = await updateTaskStatus(
+            task.id,
+            targetStatus,
+            database,
+          );
+          if (
+            statusResult.applied &&
+            statusResult.before.status !== statusResult.after.status
+          ) {
+            afterCommit(() =>
+              publishEvent("task.status_changed", {
+                taskId: statusResult.after.id,
+                projectId: statusResult.after.projectId,
+                userId: null,
+                oldStatus: statusResult.before.status,
+                newStatus: statusResult.after.status,
+                title: statusResult.after.title,
+                assigneeId: statusResult.after.userId,
+                type: "status_changed",
+              }),
+            );
+          }
+        } else {
+          console.log(`[Push] Skipping status update - already ${task.status}`);
+        }
+
+        afterCommit(() =>
+          publishEvent("task.updated", {
+            projectId: integration.projectId,
+            taskId: task.id,
+          }),
+        );
+      },
+    );
 
     return;
   }

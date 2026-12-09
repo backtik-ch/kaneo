@@ -5,7 +5,7 @@
 {{- else if $corsOrigins -}}
   {{- $corsOriginsValue = $corsOrigins -}}
 {{- else if .Values.kaneo.env.clientUrl -}}
-  {{- $corsOriginsValue = .Values.kaneo.env.clientUrl -}}
+  {{- $corsOriginsValue = .Values.kaneo.env.clientUrl | trim | trimSuffix "/" -}}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -28,10 +28,16 @@ spec:
       {{- end }}
       labels:
         {{- include "kaneo.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: kaneo
     spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       serviceAccountName: {{ include "kaneo.serviceAccountName" . }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      enableServiceLinks: {{ default false .Values.enableServiceLinks }}
       containers:
         - name: kaneo
           securityContext:
@@ -44,7 +50,7 @@ spec:
               protocol: TCP
           env:
             - name: KANEO_CLIENT_URL
-              value: "{{ .Values.kaneo.env.clientUrl }}"
+              value: {{ .Values.kaneo.env.clientUrl | trim | trimSuffix "/" | quote }}
             - name: CORS_ORIGINS
               value: {{ $corsOriginsValue | quote }}
             - name: AUTH_SECRET
@@ -54,8 +60,18 @@ spec:
                   name: {{ .Values.kaneo.env.existingSecret.name }}
                   key: {{ .Values.kaneo.env.existingSecret.key }}
               {{- else }}
-              value: "{{ .Values.kaneo.env.authSecret }}"
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kaneo.fullname" . }}-auth
+                  key: auth-secret
               {{- end }}
+            {{- if and (not .Values.kaneo.env.database.external.enabled) .Values.postgresql.auth.existingSecret }}
+            - name: KANEO_POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgresql.auth.existingSecret }}
+                  key: {{ .Values.postgresql.auth.secretKeys.userPasswordKey }}
+            {{- end }}
             - name: DATABASE_URL
               {{- if .Values.kaneo.env.database.external.enabled }}
               {{- if .Values.kaneo.env.database.external.existingSecret.enabled }}
@@ -64,24 +80,40 @@ spec:
                   name: {{ .Values.kaneo.env.database.external.existingSecret.name }}
                   key: {{ .Values.kaneo.env.database.external.existingSecret.passwordKey }}
               {{- else }}
-              value: "postgresql://{{ .Values.kaneo.env.database.external.username }}:{{ .Values.kaneo.env.database.external.password }}@{{ .Values.kaneo.env.database.external.host }}:{{ .Values.kaneo.env.database.external.port }}/{{ .Values.kaneo.env.database.external.database }}"
+              value: "postgresql://{{ include "kaneo.urlencodeUserinfo" .Values.kaneo.env.database.external.username }}:{{ include "kaneo.urlencodeUserinfo" .Values.kaneo.env.database.external.password }}@{{ .Values.kaneo.env.database.external.host }}:{{ .Values.kaneo.env.database.external.port }}/{{ .Values.kaneo.env.database.external.database }}"
               {{- end }}
               {{- else }}
-              value: "postgresql://{{ .Values.postgresql.auth.username }}:{{ .Values.postgresql.auth.password }}@{{ include "kaneo.fullname" . }}-postgresql:{{ .Values.postgresql.service.port }}/{{ .Values.postgresql.auth.database }}"
+              {{- if .Values.postgresql.auth.existingSecret }}
+              value: "postgresql://{{ include "kaneo.urlencodeUserinfo" .Values.postgresql.auth.username }}:$(KANEO_POSTGRES_PASSWORD)@{{ include "kaneo.fullname" . }}-postgresql:{{ .Values.postgresql.service.port }}/{{ .Values.postgresql.auth.database }}"
+              {{- else }}
+              value: "postgresql://{{ include "kaneo.urlencodeUserinfo" .Values.postgresql.auth.username }}:{{ include "kaneo.urlencodeUserinfo" .Values.postgresql.auth.password }}@{{ include "kaneo.fullname" . }}-postgresql:{{ .Values.postgresql.service.port }}/{{ .Values.postgresql.auth.database }}"
+              {{- end }}
               {{- end }}
             - name: DISABLE_REGISTRATION
               value: {{ .Values.kaneo.env.disableRegistration | quote }}
             - name: DISABLE_PASSWORD_REGISTRATION
               value: {{ .Values.kaneo.env.disablePasswordRegistration | quote }}
+            - name: DISABLE_EMAIL_OTP_SIGN_IN
+              value: {{ .Values.kaneo.env.disableEmailOtpSignIn | quote }}
             {{- with .Values.kaneo.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- with .Values.kaneo.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           livenessProbe:
             {{- toYaml .Values.kaneo.livenessProbe | nindent 12 }}
           readinessProbe:
             {{- toYaml .Values.kaneo.readinessProbe | nindent 12 }}
           resources:
             {{- toYaml .Values.kaneo.resources | nindent 12 }}
+          volumeMounts:
+            - name: runtime
+              mountPath: /var/lib/kaneo
+      volumes:
+        - name: runtime
+          emptyDir: {}
 
       {{- with .Values.nodeSelector }}
       nodeSelector:
@@ -93,5 +125,9 @@ spec:
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
         {{- toYaml . | nindent 8 }}
       {{- end }}

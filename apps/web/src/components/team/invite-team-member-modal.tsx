@@ -1,13 +1,17 @@
 import { standardSchemaResolver } from "@hookform/resolvers/standard-schema";
-import { useRef } from "react";
-import { useForm } from "react-hook-form";
+import { useQueryClient } from "@tanstack/react-query";
+import { SendIcon } from "lucide-react";
+import { useState } from "react";
+import { useForm, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { z } from "zod/v4";
 import useInviteWorkspaceUser from "@/hooks/mutations/workspace-user/use-invite-workspace-user";
+import useGetProjects from "@/hooks/queries/project/use-get-projects";
+import useGetMyProjectAccess from "@/hooks/queries/workspace-users/use-get-my-project-access";
 import useGetInviteCandidates from "@/hooks/queries/workspace-users/use-get-invite-candidates";
+import useActiveWorkspace from "@/hooks/queries/workspace/use-active-workspace";
+import { useWorkspacePermission } from "@/hooks/use-workspace-permission";
 import { toast } from "@/lib/toast";
-import { Route } from "@/routes/_layout/_authenticated/dashboard/workspace/$workspaceId/members";
-import { Avatar, AvatarFallback, AvatarImage } from "../ui/avatar";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -27,6 +31,15 @@ import {
   FormMessage,
 } from "../ui/form";
 import { Input } from "../ui/input";
+import InvitationLinkField from "./invitation-link-field";
+import {
+  ALL_PROJECTS_ACCESS,
+  type ProjectAccessValue,
+  SELECTED_PROJECTS_ACCESS,
+} from "./project-access/project-access-value";
+import { isProjectAccessComplete } from "./project-access/is-project-access-complete";
+import { toProjectAccessRequest } from "./project-access/to-project-access-request";
+import ProjectAccessFields from "./project-access-fields";
 
 type Props = {
   open: boolean;
@@ -41,17 +54,32 @@ type TeamMemberFormValues = z.infer<typeof teamMemberSchema>;
 
 function InviteTeamMemberModal({ open, onClose }: Props) {
   const { t } = useTranslation();
-  const { mutateAsync, isPending } = useInviteWorkspaceUser();
-  const { workspaceId } = Route.useParams();
-  const {
-    data: candidates = [],
-    isPending: isLoadingCandidates,
-    isError: isCandidatesError,
-    isFetching,
-    refetch,
-  } = useGetInviteCandidates(workspaceId, open);
-  const submitting = useRef(false);
-  const emailInputRef = useRef<HTMLInputElement>(null);
+  const { mutateAsync } = useInviteWorkspaceUser();
+  const queryClient = useQueryClient();
+  const { data: workspace } = useActiveWorkspace();
+  const workspaceId = workspace?.id;
+  const { canInviteUsers, role } = useWorkspacePermission();
+  const canInvite = canInviteUsers();
+  const [createdInvitation, setCreatedInvitation] = useState<{
+    id: string;
+    email: string;
+  } | null>(null);
+  const myAccess = useGetMyProjectAccess(workspaceId ?? "", open);
+  const isMyAccessPending = myAccess.isPending;
+  const inviterLimited =
+    myAccess.isError || myAccess.data?.projectAccess === "selected";
+  const [chosenAccess, setProjectAccess] = useState<ProjectAccessValue | null>(
+    null,
+  );
+  const projectAccess =
+    chosenAccess ??
+    (inviterLimited ? SELECTED_PROJECTS_ACCESS : ALL_PROJECTS_ACCESS);
+  const [showProjectAccessError, setShowProjectAccessError] = useState(false);
+  const { data: projects, isLoading: isLoadingProjects } = useGetProjects({
+    workspaceId: workspaceId ?? "",
+    includeArchived: true,
+    enabled: open,
+  });
 
   const form = useForm<TeamMemberFormValues>({
     resolver: standardSchemaResolver(teamMemberSchema),
@@ -60,174 +88,255 @@ function InviteTeamMemberModal({ open, onClose }: Props) {
     },
   });
 
-  const email = form.watch("email");
-  const search = email.trim().toLowerCase();
-  const filteredCandidates = candidates.filter(
-    (candidate) =>
-      candidate.name.toLowerCase().includes(search) ||
-      candidate.email.toLowerCase().includes(search),
+  const canSuggest =
+    canInvite &&
+    Boolean(
+      role
+        ?.split(",")
+        .some((role) => role.trim() === "owner" || role.trim() === "admin"),
+    );
+  const suggested = useGetInviteCandidates(
+    workspaceId ?? "",
+    open && canSuggest,
   );
-  const isSubmitting = isPending || form.formState.isSubmitting;
+  const search = useWatch({ control: form.control, name: "email" })
+    .trim()
+    .toLowerCase();
+  const candidates = suggested.data ?? [];
+  const filtered = candidates.filter(
+    ({ name, email }) =>
+      name.toLowerCase().includes(search) ||
+      email.toLowerCase().includes(search),
+  );
 
   const onSubmit = async ({ email }: TeamMemberFormValues) => {
-    if (submitting.current) return;
-    submitting.current = true;
-
+    if (!workspaceId) {
+      toast.error(t("team:inviteModal.error"));
+      return;
+    }
+    if (!canInvite) {
+      // Defense-in-depth: parent gates the trigger, but if the modal is
+      // somehow open without permission we refuse rather than firing a
+      // mutation the server will reject.
+      toast.error(t("team:inviteModal.error"));
+      return;
+    }
+    const access = toProjectAccessRequest(
+      projectAccess,
+      (projects ?? []).map((project) => project.id),
+    );
+    if (!isProjectAccessComplete(access)) {
+      setShowProjectAccessError(true);
+      return;
+    }
     try {
-      await mutateAsync({
-        email: email.trim(),
+      const invitation = await mutateAsync({
+        email,
         workspaceId,
         role: "member",
+        ...access,
+      }); // TODO: role and email
+      await queryClient.refetchQueries({
+        queryKey: ["workspace-users", workspaceId],
       });
 
-      toast.success(t("team:inviteModal.success"));
-      form.reset();
-      emailInputRef.current?.focus();
+      void queryClient.invalidateQueries({
+        queryKey: ["workspace-invite-candidates", workspaceId],
+      });
+      toast.success(t("team:inviteModal.success"), { icon: SendIcon });
+
+      // The link is the only delivery channel when SMTP is unconfigured, so the
+      // modal stays open on it instead of closing. If the API ever stops
+      // returning an id, fall back to the previous close-on-success behaviour.
+      if (invitation?.id) {
+        setCreatedInvitation({ id: invitation.id, email });
+        form.reset();
+        setProjectAccess(null);
+        return;
+      }
+
+      closeModal();
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : t("team:inviteModal.error"),
       );
-    } finally {
-      submitting.current = false;
     }
   };
 
-  const resetAndCloseModal = () => {
-    form.reset();
+  const closeModal = () => {
+    if (workspaceId) {
+      void queryClient.invalidateQueries({
+        queryKey: ["workspace-users", workspaceId],
+      });
+    }
     onClose();
+  };
+
+  const resetAfterClose = (isOpen: boolean) => {
+    if (isOpen) return;
+    setCreatedInvitation(null);
+    form.reset();
+    setProjectAccess(null);
+    setShowProjectAccessError(false);
   };
 
   return (
     <Dialog
       open={open}
-      onOpenChange={(nextOpen) => !nextOpen && resetAndCloseModal()}
+      onOpenChange={(isOpen) => {
+        if (!isOpen) closeModal();
+      }}
+      onOpenChangeComplete={resetAfterClose}
     >
       <DialogPopup className="w-full max-w-md">
         <DialogHeader>
-          <DialogTitle>{t("team:inviteModal.title")}</DialogTitle>
+          <DialogTitle>
+            {createdInvitation
+              ? t("team:inviteModal.createdTitle")
+              : t("team:inviteModal.title")}
+          </DialogTitle>
         </DialogHeader>
 
-        <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="contents">
-            <DialogPanel className="space-y-4">
-              <FormField
-                control={form.control}
-                name="email"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t("team:inviteModal.emailLabel")}</FormLabel>
-                    <FormControl>
-                      <Input
-                        {...field}
-                        ref={(input) => {
-                          field.ref(input);
-                          emailInputRef.current = input;
-                        }}
-                        type="text"
-                        inputMode="email"
-                        autoComplete="email"
-                        readOnly={isSubmitting}
-                        placeholder={t("team:inviteModal.emailPlaceholder")}
-                        autoFocus
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <div className="space-y-2">
-                <p className="text-sm font-medium">
-                  {t("team:inviteModal.suggestionsTitle")}
-                </p>
-                {isLoadingCandidates ? (
-                  <p role="status" className="text-sm text-muted-foreground">
-                    {t("team:inviteModal.loadingSuggestions")}
-                  </p>
-                ) : isCandidatesError ? (
-                  <div className="space-y-2">
-                    <p role="alert" className="text-sm text-muted-foreground">
-                      {t("team:inviteModal.suggestionsError")}
-                    </p>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      loading={isFetching}
-                      onClick={() => void refetch()}
-                    >
-                      {t("team:inviteModal.retrySuggestions")}
-                    </Button>
-                  </div>
-                ) : filteredCandidates.length === 0 ? (
-                  <p role="status" className="text-sm text-muted-foreground">
-                    {t(
-                      candidates.length === 0
-                        ? "team:inviteModal.noSuggestions"
-                        : "team:inviteModal.noMatchingSuggestions",
-                    )}
-                  </p>
-                ) : (
-                  <ul
-                    aria-label={t("team:inviteModal.suggestionsTitle")}
-                    className="max-h-60 space-y-1 overflow-y-auto"
-                  >
-                    {filteredCandidates.map((candidate) => (
-                      <li key={candidate.id}>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          className="h-auto w-full justify-start gap-3 px-2 py-2 text-left sm:h-auto"
-                          disabled={isSubmitting}
-                          aria-label={`${candidate.name} (${candidate.email})`}
-                          onClick={() => {
-                            form.setValue("email", candidate.email, {
-                              shouldDirty: true,
-                            });
-                            emailInputRef.current?.focus();
-                          }}
-                        >
-                          <Avatar>
-                            {candidate.image && (
-                              <AvatarImage src={candidate.image} alt="" />
-                            )}
-                            <AvatarFallback>
-                              {candidate.name.charAt(0).toUpperCase()}
-                            </AvatarFallback>
-                          </Avatar>
-                          <span className="min-w-0">
-                            <span className="block truncate font-medium">
-                              {candidate.name}
-                            </span>
-                            <span className="block truncate text-xs text-muted-foreground">
-                              {candidate.email}
-                            </span>
-                          </span>
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+        {createdInvitation ? (
+          <>
+            <DialogPanel className="space-y-3">
+              <p className="text-sm text-muted-foreground">
+                {t("team:inviteModal.shareLinkDescription", {
+                  email: createdInvitation.email,
+                })}
+              </p>
+              <InvitationLinkField invitationId={createdInvitation.id} />
             </DialogPanel>
-
             <DialogFooter>
-              <DialogClose
-                render={<Button variant="outline" size="sm" type="button" />}
-              >
-                {t("common:actions.cancel")}
-              </DialogClose>
-              <Button
-                type="submit"
-                size="sm"
-                loading={isSubmitting}
-                disabled={!email.trim()}
-              >
-                {t("team:inviteModal.sendInvitation")}
+              <Button size="sm" onClick={closeModal}>
+                {t("team:inviteModal.done")}
               </Button>
             </DialogFooter>
-          </form>
-        </Form>
+          </>
+        ) : (
+          <Form {...form}>
+            <form onSubmit={form.handleSubmit(onSubmit)} className="contents">
+              <DialogPanel className="space-y-5">
+                <FormField
+                  control={form.control}
+                  name="email"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("team:inviteModal.emailLabel")}</FormLabel>
+                      <FormControl>
+                        <Input
+                          {...field}
+                          placeholder={t("team:inviteModal.emailPlaceholder")}
+                          autoFocus
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                {canSuggest && (
+                  <div className="space-y-2">
+                    <p className="text-sm font-medium">
+                      {t("team:inviteModal.suggestionsTitle")}
+                    </p>
+                    {suggested.isPending ? (
+                      <p
+                        role="status"
+                        className="text-sm text-muted-foreground"
+                      >
+                        {t("team:inviteModal.loadingSuggestions")}
+                      </p>
+                    ) : suggested.isError ? (
+                      <>
+                        <p
+                          role="alert"
+                          className="text-sm text-muted-foreground"
+                        >
+                          {t("team:inviteModal.suggestionsError")}
+                        </p>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void suggested.refetch()}
+                        >
+                          {t("team:inviteModal.retrySuggestions")}
+                        </Button>
+                      </>
+                    ) : filtered.length === 0 ? (
+                      <p
+                        role="status"
+                        className="text-sm text-muted-foreground"
+                      >
+                        {t(
+                          candidates.length
+                            ? "team:inviteModal.noMatchingSuggestions"
+                            : "team:inviteModal.noSuggestions",
+                        )}
+                      </p>
+                    ) : (
+                      <ul
+                        aria-label={t("team:inviteModal.suggestionsTitle")}
+                        className="max-h-40 space-y-1 overflow-y-auto"
+                      >
+                        {filtered.map((candidate) => (
+                          <li key={candidate.id}>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              className="h-auto w-full justify-start gap-2"
+                              onClick={() =>
+                                form.setValue("email", candidate.email, {
+                                  shouldDirty: true,
+                                })
+                              }
+                            >
+                              <span className="truncate">{candidate.name}</span>
+                              <span className="truncate text-muted-foreground">
+                                {candidate.email}
+                              </span>
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+                <ProjectAccessFields
+                  allowAll={!inviterLimited}
+                  value={projectAccess}
+                  onChange={(next) => {
+                    setProjectAccess(next);
+                    setShowProjectAccessError(false);
+                  }}
+                  projects={projects}
+                  isLoadingProjects={isLoadingProjects}
+                  disabled={form.formState.isSubmitting || isMyAccessPending}
+                  error={
+                    showProjectAccessError
+                      ? t("team:projectAccess.selectAtLeastOne")
+                      : undefined
+                  }
+                />
+              </DialogPanel>
+
+              <DialogFooter>
+                <DialogClose
+                  render={<Button variant="outline" size="sm" type="button" />}
+                >
+                  {t("common:actions.cancel")}
+                </DialogClose>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={!workspaceId || !canInvite || isMyAccessPending}
+                >
+                  {t("team:inviteModal.sendInvitation")}
+                </Button>
+              </DialogFooter>
+            </form>
+          </Form>
+        )}
       </DialogPopup>
     </Dialog>
   );

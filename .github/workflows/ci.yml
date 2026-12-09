@@ -17,19 +17,22 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 10.32.1
+          version: 12.18.0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20.20.2
+          node-version: 24.22.2
           cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run Biome
-        run: pnpm exec biome ci .
+      - name: Check source
+        run: pnpm lint
+
+      - name: Validate OpenAPI and translations
+        run: pnpm openapi:check && pnpm i18n:check
 
   unit:
     runs-on: ${{ fromJSON(vars.RUNNER) }}
@@ -40,12 +43,12 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 10.32.1
+          version: 12.18.0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20.20.2
+          node-version: 24.22.2
           cache: pnpm
 
       - name: Install dependencies
@@ -84,12 +87,12 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 10.32.1
+          version: 12.18.0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20.20.2
+          node-version: 24.22.2
           cache: pnpm
 
       - name: Install dependencies
@@ -99,6 +102,7 @@ jobs:
         run: pnpm test:integration
 
   docker-build:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ${{ fromJSON(vars.RUNNER) }}
     needs: [lint, unit, integration]
     permissions:

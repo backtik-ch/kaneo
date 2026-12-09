@@ -6,7 +6,14 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 import getTasks from "@/fetchers/task/get-tasks";
 import createTaskRelation from "@/fetchers/task-relation/create-task-relation";
 import TaskHierarchyPicker from "./task-hierarchy-picker";
@@ -101,31 +108,33 @@ afterEach(() => {
 });
 
 describe("existing task hierarchy picker", () => {
-  it.each([
-    "parent",
-    "child",
-  ] as const)("links an existing %s in the correct direction", async (mode) => {
-    const { client, onOpenChange } = mount(mode);
-    const invalidation = vi.spyOn(client, "invalidateQueries");
-    fireEvent.click(
-      await screen.findByRole("option", { name: /PROJ-2 Candidate/ }),
-    );
-    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
-    expect(createTaskRelation).toHaveBeenCalledExactlyOnceWith(
-      {
-        sourceTaskId: mode === "parent" ? "candidate" : "current",
-        targetTaskId: mode === "parent" ? "current" : "candidate",
-        relationType: "subtask",
-      },
-      expect.anything(),
-    );
-    for (const key of [
-      ["task-relations", "current"],
-      ["task-relations", "candidate"],
-      ["tasks"],
-    ])
-      expect(invalidation).toHaveBeenCalledWith({ queryKey: key });
-  });
+  it.each(["parent", "child"] as const)(
+    "links an existing %s in the correct direction",
+    async (mode) => {
+      const { client, onOpenChange } = mount(mode);
+      const invalidation = vi.spyOn(client, "invalidateQueries");
+      fireEvent.click(
+        await screen.findByRole("option", { name: /PROJ-2 Candidate/ }),
+      );
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(createTaskRelation).toHaveBeenCalledExactlyOnceWith(
+        {
+          sourceTaskId: mode === "parent" ? "candidate" : "current",
+          targetTaskId: mode === "parent" ? "current" : "candidate",
+          relationType: "subtask",
+        },
+        expect.anything(),
+      );
+      for (const key of [
+        ["task-relations", "current"],
+        ["task-relations", "candidate"],
+        ["tasks"],
+      ])
+        expect(invalidation).toHaveBeenCalledWith(
+          expect.objectContaining({ queryKey: key }),
+        );
+    },
+  );
 
   it("finds planned tasks by title and reference and excludes invalid candidates", async () => {
     mount();

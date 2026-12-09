@@ -6,6 +6,8 @@ import {
   assetTable,
   columnTable,
   commentTable,
+  customFieldDefinitionTable,
+  customFieldValueTable,
   externalLinkTable,
   githubIntegrationTable,
   integrationTable,
@@ -26,6 +28,7 @@ import {
   userTable,
   verificationTable,
   workflowRuleTable,
+  workspaceRoleTable,
   workspaceTable,
   workspaceUserTable,
 } from "./schema";
@@ -34,7 +37,6 @@ export const userTableRelations = relations(userTable, ({ many, one }) => ({
   sessions: many(sessionTable),
   accounts: many(accountTable),
   teamMembers: many(teamMemberTable),
-  workspaces: many(workspaceTable),
   workspaceMemberships: many(workspaceUserTable),
   assignedTasks: many(taskTable),
   timeEntries: many(timeEntryTable),
@@ -156,6 +158,7 @@ export const taskTableRelations = relations(taskTable, ({ one, many }) => ({
   sourceRelations: many(taskRelationTable, { relationName: "sourceTask" }),
   targetRelations: many(taskRelationTable, { relationName: "targetTask" }),
   remindersSent: many(taskReminderSentTable),
+  customFieldValues: many(customFieldValueTable),
 }));
 
 export const timeEntryTableRelations = relations(timeEntryTable, ({ one }) => ({
@@ -314,6 +317,16 @@ export const invitationTableRelations = relations(
   }),
 );
 
+export const workspaceRoleTableRelations = relations(
+  workspaceRoleTable,
+  ({ one }) => ({
+    workspace: one(workspaceTable, {
+      fields: [workspaceRoleTable.workspaceId],
+      references: [workspaceTable.id],
+    }),
+  }),
+);
+
 export const apikeyTableRelations = relations(apikeyTable, ({ one }) => ({
   user: one(userTable, {
     fields: [apikeyTable.referenceId],
@@ -386,3 +399,28 @@ export const commentTableRelations = relations(commentTable, ({ one }) => ({
     references: [userTable.id],
   }),
 }));
+
+export const customFieldDefinitionTableRelations = relations(
+  customFieldDefinitionTable,
+  ({ one, many }) => ({
+    project: one(projectTable, {
+      fields: [customFieldDefinitionTable.projectId],
+      references: [projectTable.id],
+    }),
+    values: many(customFieldValueTable),
+  }),
+);
+
+export const customFieldValueTableRelations = relations(
+  customFieldValueTable,
+  ({ one }) => ({
+    field: one(customFieldDefinitionTable, {
+      fields: [customFieldValueTable.fieldId],
+      references: [customFieldDefinitionTable.id],
+    }),
+    task: one(taskTable, {
+      fields: [customFieldValueTable.taskId],
+      references: [taskTable.id],
+    }),
+  }),
+);

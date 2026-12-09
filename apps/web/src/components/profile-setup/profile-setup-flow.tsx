@@ -1,7 +1,7 @@
 import { standardSchemaResolver } from "@hookform/resolvers/standard-schema";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { CheckCircle2, User } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
@@ -20,6 +20,7 @@ import {
   FormMessage,
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import { useFadeTransition } from "@/hooks/use-fade-transition";
 import useUpdateUserProfile from "@/hooks/mutations/use-update-user-profile";
 import { toast } from "@/lib/toast";
 
@@ -29,13 +30,8 @@ export type ProfileFormValues = {
   name: string;
 };
 
-const fadeTransition = {
-  initial: { opacity: 0, y: 20 },
-  animate: { opacity: 1, y: 0 },
-  exit: { opacity: 0, y: -20 },
-};
-
 export function ProfileSetupFlow() {
+  const fadeTransition = useFadeTransition();
   const { t } = useTranslation();
   const [step, setStep] = useState<ProfileSetupStep>("profile");
   const [userName, setUserName] = useState("");
@@ -96,7 +92,7 @@ export function ProfileSetupFlow() {
       initial="initial"
       animate="animate"
       exit="exit"
-      transition={{ duration: 0.3 }}
+      transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1] }}
       className="w-full max-w-sm mx-auto"
     >
       <Logo className="mx-auto mb-6 w-full flex items-end justify-center" />
@@ -154,7 +150,7 @@ export function ProfileSetupFlow() {
       initial="initial"
       animate="animate"
       exit="exit"
-      transition={{ duration: 0.3 }}
+      transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1] }}
       className="w-full max-w-sm mx-auto"
     >
       <Logo className="mx-auto mb-6 w-full flex items-end justify-center" />
@@ -185,7 +181,7 @@ export function ProfileSetupFlow() {
   return (
     <>
       <PageTitle title={t("auth:profileSetup.pageTitle")} />
-      <div className="min-h-screen w-full bg-background flex flex-col items-center justify-center p-4">
+      <div className="min-h-svh w-full bg-background flex flex-col items-center justify-center p-4">
         <AnimatePresence mode="wait">
           {step === "profile" && renderProfileStep()}
           {step === "success" && renderSuccessStep()}

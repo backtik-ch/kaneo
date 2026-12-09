@@ -1,5 +1,6 @@
 import { getApiUrl } from "@/fetchers/get-api-url";
 
+import { HttpError } from "@/lib/http-error";
 export type NotificationPreferenceWorkspaceRule = {
   id: string;
   workspaceId: string;
@@ -34,6 +35,11 @@ export type NotificationPreferences = {
   webhookUrl: string | null;
   webhookSecretConfigured: boolean;
   maskedWebhookSecret: string | null;
+  taskAssignmentEnabled: boolean;
+  taskCommentEnabled: boolean;
+  taskStatusChangeEnabled: boolean;
+  dueDateReminderEnabled: boolean;
+  dueDateReminderLeadTimeMinutes: number;
   workspaces: NotificationPreferenceWorkspaceRule[];
   createdAt: string | null;
   updatedAt: string | null;
@@ -45,8 +51,7 @@ async function getNotificationPreferences(): Promise<NotificationPreferences> {
   });
 
   if (!response.ok) {
-    const error = await response.text();
-    throw new Error(error);
+    throw await HttpError.fromResponse(response);
   }
 
   return (await response.json()) as NotificationPreferences;

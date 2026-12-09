@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vite-plus/test";
 import db, { schema } from "../../apps/api/src/database";
 import { createApp } from "../../apps/api/src/index";
 import { resetTestDatabase } from "./helpers/database";
@@ -190,6 +190,20 @@ describe("API integration: device authorization (RFC 8628)", () => {
       interval: number;
     };
 
+    // better-auth >= 1.6.11 requires the authenticated user to first claim the
+    // code (GET /device?user_code=...) before it can be approved.
+    const claimRes = await app.request(
+      `/api/auth/device?user_code=${encodeURIComponent(devicePayload.user_code)}`,
+      {
+        method: "GET",
+        headers: {
+          Origin: origin,
+          Cookie: cookieJar,
+        },
+      },
+    );
+    expect(claimRes.status).toBe(200);
+
     const approveRes = await app.request("/api/auth/device/approve", {
       method: "POST",
       headers: {
@@ -201,6 +215,10 @@ describe("API integration: device authorization (RFC 8628)", () => {
         userCode: devicePayload.user_code,
       }),
     });
+    if (approveRes.status !== 200) {
+      const body = await approveRes.text();
+      console.error("APPROVE ERROR:", approveRes.status, body);
+    }
     expect(approveRes.status).toBe(200);
 
     let accessToken: string | undefined;
