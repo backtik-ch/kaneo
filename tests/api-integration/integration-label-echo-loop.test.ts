@@ -551,21 +551,39 @@ it("github replays the event's label for a deferred link without a record", asyn
 it("github shares one delivery budget across integrations", async () => {
   const first = await setup("github");
   const second = await setup("github");
+  const fixtures = [first, second];
   let release!: () => void;
   mocks.readGate = new Promise((resolve) => {
     release = resolve;
   });
-  change("labeled", "status:in-review");
-  const started = Date.now();
-  await first.receive(mocks.deliveries.shift()!);
-  expect(Date.now() - started).toBeLessThan(9_500);
-  for (const f of [first, second])
-    expect((await f.metadataOf()).syncLabelFieldsDeferred).toEqual(
-      expect.any(String),
-    );
-  // Let the stalled read finish before the next test resets the database.
-  release();
-  await vi.waitFor(async () => expect(await first.status()).toBe("in-review"));
+  try {
+    change("labeled", "status:in-review");
+    const started = Date.now();
+    await first.receive(mocks.deliveries.shift()!);
+    expect(Date.now() - started).toBeLessThan(9_500);
+    for (const fixture of fixtures) {
+      expect((await fixture.metadataOf()).syncLabelFieldsDeferred).toEqual(
+        expect.any(String),
+      );
+    }
+  } finally {
+    release();
+  }
+
+  // Either integration may get the background read. Replay handles the other.
+  await vi.waitFor(
+    async () => {
+      const statuses = await Promise.all(
+        fixtures.map((fixture) => fixture.status()),
+      );
+      expect(statuses.sort()).toEqual(["in-review", "to-do"]);
+    },
+    { timeout: 5_000 },
+  );
+  await replayDeferredLabelFields();
+  for (const fixture of fixtures) {
+    expect(await fixture.status()).toBe("in-review");
+  }
 }, 25_000);
 
 it("github keeps an addition deferred while another read is running", async () => {
