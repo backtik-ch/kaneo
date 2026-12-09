@@ -1,5 +1,5 @@
 {
-  "id": "d7c98be7-fbf0-4ecb-832b-3d7ac00a2bac",
+  "id": "0b297faf-a0b9-4ad9-8e67-5752f3d0ca1d",
   "prevId": "716e288c-d826-4603-92c2-f3dd3faf88d4",
   "version": "7",
   "dialect": "postgresql",
@@ -2633,13 +2633,7 @@
           "name": "project_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": false
-        },
-        "workspace_id": {
-          "name": "workspace_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "type": {
           "name": "type",
@@ -2691,21 +2685,6 @@
           "method": "btree",
           "with": {}
         },
-        "integration_workspaceId_idx": {
-          "name": "integration_workspaceId_idx",
-          "columns": [
-            {
-              "expression": "workspace_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "integration_type_idx": {
           "name": "integration_type_idx",
           "columns": [
@@ -2717,28 +2696,6 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "integration_project_type_unique_non_github": {
-          "name": "integration_project_type_unique_non_github",
-          "columns": [
-            {
-              "expression": "project_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "type",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"integration\".\"type\" <> 'github'",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -2757,23 +2714,19 @@
           ],
           "onDelete": "cascade",
           "onUpdate": "cascade"
-        },
-        "integration_workspace_id_workspace_id_fk": {
-          "name": "integration_workspace_id_workspace_id_fk",
-          "tableFrom": "integration",
-          "tableTo": "workspace",
-          "columnsFrom": [
-            "workspace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "cascade"
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "integration_project_type_unique": {
+          "name": "integration_project_type_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "project_id",
+            "type"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -3858,22 +3811,6 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "task_relation_single_parent_idx": {
-          "name": "task_relation_single_parent_idx",
-          "columns": [
-            {
-              "expression": "target_task_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"task_relation\".\"relation_type\" = 'subtask'",
           "concurrently": false,
           "method": "btree",
           "with": {}

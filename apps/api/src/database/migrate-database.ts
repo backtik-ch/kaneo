@@ -3,10 +3,12 @@ import { readMigrationFiles } from "drizzle-orm/migrator";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import type { getDatabase } from ".";
 
-// SQL file hashes already recorded by the pre-upstream Backtik fork.
+// SQL hashes from the pre-upstream fork and the v2.50.0 Backtik release.
+// That release recorded the compatibility migration ahead of upstream 0074–0078.
 const legacyBacktikHashes = [
   "bb47bff4b54681f0591a58ff4c446b5390e960ab1b883eea390f1810e3eea570",
   "dbc2108977089120c122aec5e51db6b7849401cbb5a92b2d378073225be5862c",
+  "1264307759c3754c9ee1906866abcc3fa000bb7c07ce1fb1496f1221475daa16",
 ];
 
 export async function migrateDatabase(

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { ExternalLinksAccordion } from "@/components/external-links/external-links-accordion";
+import { PluginTaskPanels } from "@/components/plugins/plugin-task-panels";
 import useExternalLinks from "@/hooks/queries/external-link/use-external-links";
 import useGetTask from "@/hooks/queries/task/use-get-task";
 import { cn } from "@/lib/cn";
@@ -70,6 +71,12 @@ export default function TaskDetailsContent({
           taskId={taskId}
           externalLinks={externalLinks as ExternalLink[]}
           isLoading={isLoadingExternalLinks}
+        />
+        <PluginTaskPanels
+          taskId={taskId}
+          projectId={projectId}
+          workspaceId={workspaceId}
+          taskWorkspaceId={task?.workspaceId}
         />
       </div>
 

@@ -7,6 +7,8 @@ import { ColumnHeader } from "./column-header";
 import { ColumnSortHint } from "./column-sort-hint";
 
 type ColumnProps = {
+  projectId: string;
+  archiveTasks: ProjectWithTasks["columns"][number]["tasks"];
   column: ProjectWithTasks["columns"][number];
   activeTaskId: string | null;
   sortHint?: string;
@@ -17,7 +19,9 @@ type ColumnProps = {
 };
 
 function Column({
+  projectId,
   column,
+  archiveTasks,
   activeTaskId,
   sortHint,
   disableDragDrop = false,
@@ -40,7 +44,9 @@ function Column({
       isOver={isOver}
       header={
         <ColumnHeader
+          projectId={projectId}
           column={column}
+          archiveTasks={archiveTasks}
           disableCollectionActions={disableCollectionActions}
         />
       }
