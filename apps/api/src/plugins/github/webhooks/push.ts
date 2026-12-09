@@ -83,7 +83,7 @@ export async function handlePush(payload: PushPayload) {
     );
     if (!number) continue;
     const task = await findTaskByNumber(integration.projectId, number);
-    if (task) candidates.push({ integration, config, task });
+    if (task) candidates.push({ integration, task });
   }
   const defaults = candidates.filter(
     ({ integration }) => integration.projectId === integration.defaultProjectId,
@@ -94,7 +94,7 @@ export async function handlePush(payload: PushPayload) {
       ? defaults
       : candidates;
   if (eligible.length !== 1) return;
-  for (const { integration, config, task } of eligible) {
+  for (const { integration, task } of eligible) {
     console.log(
       `[Push] Found task: ${task.id}, current status: ${task.status}`,
     );
@@ -134,17 +134,17 @@ export async function handlePush(payload: PushPayload) {
         const targetStatus = await resolveTargetStatus(
           integration.projectId,
           "branch_push",
-          config.statusTransitions?.onBranchPush || "in-progress",
+          null,
           database,
         );
         console.log(
-          `[Push] Target status: ${targetStatus}, current: ${task.status}`,
+          `[Push] Target status: ${targetStatus ?? "none"}, current: ${task.status}`,
         );
 
         const canMove =
           branchLink.created || !(await isTaskInFinalState(task, database));
 
-        if (task.status !== targetStatus && canMove) {
+        if (targetStatus && task.status !== targetStatus && canMove) {
           console.log(
             `[Push] Updating task ${task.id} status from ${task.status} to ${targetStatus}`,
           );
@@ -159,6 +159,7 @@ export async function handlePush(payload: PushPayload) {
           ) {
             afterCommit(() =>
               publishEvent("task.status_changed", {
+                workspaceId: integration.project?.workspaceId,
                 taskId: statusResult.after.id,
                 projectId: statusResult.after.projectId,
                 userId: null,
