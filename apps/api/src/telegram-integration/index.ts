@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import db from "../database";
 import { integrationTable } from "../database/schema";
@@ -198,6 +198,7 @@ const telegramIntegration = apiRouter<BaseVariables & { workspaceId: string }>()
       })
       .onConflictDoUpdate({
         target: [integrationTable.projectId, integrationTable.type],
+        targetWhere: sql`${integrationTable.type} <> 'github'`,
         set: {
           config: JSON.stringify(config),
           updatedAt: new Date(),

@@ -232,7 +232,7 @@ describe("API integration: task hierarchy", () => {
 describe("task hierarchy migration preflight", () => {
   const migration = readFileSync(
     new URL(
-      "../../apps/api/drizzle/0074_backtik_compatibility.sql",
+      "../../apps/api/drizzle/0079_backtik_compatibility.sql",
       import.meta.url,
     ),
     "utf8",

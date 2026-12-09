@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import db from "../../database";
 import { integrationTable, projectTable } from "../../database/schema";
@@ -61,6 +61,7 @@ export default async function createTangledIntegration({
     })
     .onConflictDoNothing({
       target: [integrationTable.projectId, integrationTable.type],
+      where: sql`${integrationTable.type} <> 'github'`,
     })
     .returning({ id: integrationTable.id })
     .catch(() => {
