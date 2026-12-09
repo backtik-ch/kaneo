@@ -15,6 +15,10 @@ import {
 } from "../../database/schema";
 import { publishEvent } from "../../events";
 import { projectAccessCondition } from "../../project-access/project-access-condition";
+import {
+  lockTaskHierarchy,
+  lockTaskInProject,
+} from "../../task-relation/hierarchy";
 import { contentReferencesAsset } from "../../storage/cleanup-assets";
 import { copyTaskAssetObject, deleteS3Object } from "../../storage/s3";
 import { filterUsersWithProjectAccess } from "../../project-access/filter-users-with-project-access";
@@ -272,35 +276,34 @@ async function duplicateTask({
       ),
     );
 
-  // A duplicated subtask stays a subtask of the same parents. The source's own
-  // subtasks are not duplicated: a copy is one task, not a tree.
-  const parentRelations = await db
-    .select({
-      parentTaskId: taskRelationTable.sourceTaskId,
-      parentProjectId: taskTable.projectId,
-      relationType: taskRelationTable.relationType,
-    })
-    .from(taskRelationTable)
-    .innerJoin(taskTable, eq(taskRelationTable.sourceTaskId, taskTable.id))
-    .innerJoin(projectTable, eq(taskTable.projectId, projectTable.id))
-    .where(
-      and(
-        eq(taskRelationTable.targetTaskId, sourceTask.id),
-        eq(projectTable.workspaceId, project.workspaceId),
-        eq(taskRelationTable.relationType, "subtask"),
-        // An occurrence continues its series with the links it already had,
-        // whoever completed it; only a manual copy is limited to what the
-        // user can see.
-        occurrence
-          ? undefined
-          : projectAccessCondition(currentUserId, taskTable.projectId),
-      ),
-    );
+  const findParent = (database: Pick<typeof db, "select">) =>
+    database
+      .select({ id: taskRelationTable.sourceTaskId })
+      .from(taskRelationTable)
+      .innerJoin(taskTable, eq(taskRelationTable.sourceTaskId, taskTable.id))
+      .where(
+        and(
+          eq(taskRelationTable.targetTaskId, sourceTask.id),
+          eq(taskTable.projectId, sourceTask.projectId),
+          eq(taskRelationTable.relationType, "subtask"),
+          occurrence
+            ? undefined
+            : projectAccessCondition(currentUserId, taskTable.projectId),
+        ),
+      )
+      .limit(1);
 
-  if (parentRelations.length > 0 && !canUpdateTasks) {
-    throw new HTTPException(403, {
-      message: "Duplicating parent links requires task:update permission",
-    });
+  function assertCanCopyParent(parent: { id: string } | undefined) {
+    if (parent && !canUpdateTasks) {
+      throw new HTTPException(403, {
+        message: "Duplicating parent links requires task:update permission",
+      });
+    }
+  }
+
+  if (!canUpdateTasks) {
+    const [parent] = await findParent(db);
+    assertCanCopyParent(parent);
   }
 
   // The destination object keys embed the new task id, so it is generated up front
@@ -320,6 +323,16 @@ async function duplicateTask({
 
   try {
     duplicated = await db.transaction(async (tx) => {
+      // A parent cannot move to another project between this lookup and the
+      // insertion of its new child. Recurrence revalidates its source below.
+      if (occurrence) {
+        await lockTaskHierarchy(tx, sourceTask.projectId);
+      } else {
+        await lockTaskInProject(tx, sourceTask.id, sourceTask.projectId);
+      }
+      const [parent] = await findParent(tx);
+      assertCanCopyParent(parent);
+
       // Locks the project row before the task row, the same order task updates
       // use.
       const taskNumber = await claimTaskNumber(sourceTask.projectId, tx);
@@ -421,19 +434,16 @@ async function duplicateTask({
         await tx.insert(assetTable).values(assets);
       }
 
-      const relations =
-        parentRelations.length > 0
-          ? await tx
-              .insert(taskRelationTable)
-              .values(
-                parentRelations.map((relation) => ({
-                  sourceTaskId: relation.parentTaskId,
-                  targetTaskId: task.id,
-                  relationType: relation.relationType,
-                })),
-              )
-              .returning()
-          : [];
+      const relations = parent
+        ? await tx
+            .insert(taskRelationTable)
+            .values({
+              sourceTaskId: parent.id,
+              targetTaskId: task.id,
+              relationType: "subtask",
+            })
+            .returning()
+        : [];
 
       return { task, relations };
     });
@@ -462,14 +472,10 @@ async function duplicateTask({
   });
 
   for (const relation of duplicated.relations) {
-    const parentProjectId = parentRelations.find(
-      (parentRelation) => parentRelation.parentTaskId === relation.sourceTaskId,
-    )?.parentProjectId;
-
     await publishEvent("task-relation.created", {
       ...relation,
       taskId: relation.sourceTaskId,
-      projectId: parentProjectId ?? sourceTask.projectId,
+      projectId: duplicatedTask.projectId,
       userId: currentUserId,
     });
   }

@@ -645,68 +645,57 @@ describe("API integration: task duplication", () => {
     expect(await db.query.taskTable.findMany()).toHaveLength(1);
   });
 
-  it("copies only same-workspace parents and labels from legacy mixed data", async () => {
-    const own = await fixture();
-    const other = await createWorkspaceMember();
-    const { project: foreignProject, columns: foreignColumns } =
-      await createProjectFixture({
-        workspaceId: other.workspace.id,
+  it.each(["same workspace", "another workspace"])(
+    "skips a legacy parent from another project (%s) and copies only local labels",
+    async (scope) => {
+      const own = await fixture();
+      const other = await createWorkspaceMember();
+      const { project, columns } = await createProjectFixture({
+        workspaceId:
+          scope === "same workspace" ? own.workspace.id : other.workspace.id,
       });
-    const foreignParent = await seedTask({
-      projectId: foreignProject.id,
-      columnId: foreignColumns.todo.id,
-    });
-    const { project: siblingProject, columns: siblingColumns } =
-      await createProjectFixture({
-        workspaceId: own.workspace.id,
+      const legacyParent = await seedTask({
+        projectId: project.id,
+        columnId: columns.todo.id,
       });
-    const parent = await seedTask({
-      projectId: siblingProject.id,
-      columnId: siblingColumns.todo.id,
-    });
-    await db.insert(schema.taskRelationTable).values(
-      [parent, foreignParent].map((p) => ({
-        sourceTaskId: p.id,
+      await db.insert(schema.taskRelationTable).values({
+        sourceTaskId: legacyParent.id,
         targetTaskId: own.task.id,
         relationType: "subtask",
-      })),
-    );
-    await db.insert(schema.labelTable).values([
-      {
-        taskId: own.task.id,
-        workspaceId: own.workspace.id,
-        name: "Local",
-        color: "blue",
-      },
-      {
-        taskId: own.task.id,
-        workspaceId: other.workspace.id,
-        name: "Foreign",
-        color: "red",
-      },
-    ]);
-    const response = await requestDuplicate(own.app, own.task.id);
-    expect(response.status).toBe(200);
-    const copy = (await response.json()) as { id: string };
-    expect(
-      await db.query.taskRelationTable.findMany({
-        where: eq(schema.taskRelationTable.targetTaskId, copy.id),
-      }),
-    ).toMatchObject([{ sourceTaskId: parent.id }]);
-    const labels = await db.query.labelTable.findMany({
-      where: eq(schema.labelTable.taskId, copy.id),
-    });
-    expect(labels).toHaveLength(1);
-    expect(labels[0].name).toBe("Local");
-    const relationEvents = publishEvent.mock.calls.filter(
-      ([name]) => name === "task-relation.created",
-    );
-    expect(relationEvents).toHaveLength(1);
-    expect(relationEvents[0][1]).toMatchObject({
-      sourceTaskId: parent.id,
-      projectId: siblingProject.id,
-    });
-  });
+      });
+      await db.insert(schema.labelTable).values([
+        {
+          taskId: own.task.id,
+          workspaceId: own.workspace.id,
+          name: "Local",
+          color: "blue",
+        },
+        {
+          taskId: own.task.id,
+          workspaceId: other.workspace.id,
+          name: "Foreign",
+          color: "red",
+        },
+      ]);
+
+      const response = await requestDuplicate(own.app, own.task.id);
+      expect(response.status).toBe(200);
+      const copy = (await response.json()) as { id: string };
+      expect(
+        await db.query.taskRelationTable.findMany({
+          where: eq(schema.taskRelationTable.targetTaskId, copy.id),
+        }),
+      ).toEqual([]);
+      const labels = await db.query.labelTable.findMany({
+        where: eq(schema.labelTable.taskId, copy.id),
+      });
+      expect(labels).toHaveLength(1);
+      expect(labels[0].name).toBe("Local");
+      expect(publishEvent.mock.calls.map(([name]) => name)).not.toContain(
+        "task-relation.created",
+      );
+    },
+  );
 
   it("allocates distinct task numbers and positions for simultaneous copies", async () => {
     const own = await fixture();

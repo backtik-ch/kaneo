@@ -543,7 +543,36 @@ describe("API integration: recurring tasks", () => {
     });
   });
 
-  it("keeps a parent link the completing member cannot see", async () => {
+  it("keeps a parent from the same project on the next occurrence", async () => {
+    const { project, columns } = await seedProject();
+    const child = await seedTask(project.id, columns.done.id, {
+      status: "done",
+    });
+    const [parent] = await db
+      .insert(schema.taskTable)
+      .values({
+        projectId: project.id,
+        columnId: columns.todo.id,
+        title: "Parent task",
+        number: null,
+      })
+      .returning();
+    await db.insert(schema.taskRelationTable).values({
+      sourceTaskId: parent.id,
+      targetTaskId: child.id,
+      relationType: "subtask",
+    });
+
+    const next = await createNextOccurrence(child.id, null);
+    expect(next).not.toBeNull();
+    expect(
+      await db.query.taskRelationTable.findMany({
+        where: eq(schema.taskRelationTable.targetTaskId, next?.id ?? ""),
+      }),
+    ).toMatchObject([{ sourceTaskId: parent.id, relationType: "subtask" }]);
+  });
+
+  it("does not copy a legacy parent from a different project to the next occurrence", async () => {
     const { restricted, alpha, alphaTask, betaTask } =
       await createRestrictedWorkspace();
     if (!alphaTask || !betaTask) throw new Error("Failed to seed tasks");
@@ -570,8 +599,11 @@ describe("API integration: recurring tasks", () => {
     const links = await db.query.taskRelationTable.findMany({
       where: eq(schema.taskRelationTable.targetTaskId, next?.id ?? ""),
     });
-    expect(links).toMatchObject([
-      { sourceTaskId: betaTask.id, relationType: "subtask" },
-    ]);
+    expect(links).toEqual([]);
+    expect(
+      await db.query.taskRelationTable.findMany({
+        where: eq(schema.taskRelationTable.targetTaskId, alphaTask.id),
+      }),
+    ).toMatchObject([{ sourceTaskId: betaTask.id, relationType: "subtask" }]);
   });
 });

@@ -11,6 +11,7 @@ import getTasks from "../../apps/api/src/task/controllers/get-tasks";
 import moveTask from "../../apps/api/src/task/controllers/move-task";
 import updateTaskStatus from "../../apps/api/src/task/controllers/update-task-status";
 import * as subtaskParents from "../../apps/api/src/task/get-subtask-parent-projects";
+import deleteTaskRelation from "../../apps/api/src/task-relation/controllers/delete-task-relation";
 import getTaskRelations from "../../apps/api/src/task-relation/controllers/get-task-relations";
 import {
   addConnection,
@@ -438,7 +439,7 @@ describe("API integration: subtask counters", () => {
 describe("subtask counter mutation paths", () => {
   beforeEach(resetTestDatabase);
   it.each([false, true])(
-    "refreshes a parent after moving a child into a nonfinal workflow (sameSource=%s)",
+    "requires detaching a child before moving it and refreshes the parent on detach (sameSource=%s)",
     async (sameSource) => {
       const member = await createWorkspaceMember();
       const parentProject = await createProjectFixture({
@@ -452,13 +453,15 @@ describe("subtask counter mutation paths", () => {
       const destination = await createProjectFixture({
         workspaceId: member.workspace.id,
       });
-      await db
-        .update(schema.columnTable)
-        .set({ isFinal: false })
-        .where(eq(schema.columnTable.id, destination.columns.done.id));
       const parent = await addTask(parentProject.project.id);
       const child = await addTask(source.project.id, "done");
-      await relate(parent.id, child.id);
+      const relation = await relate(parent.id, child.id);
+      const moveChild = () =>
+        moveTask({
+          taskId: child.id,
+          destinationProjectId: destination.project.id,
+          currentUserId: member.user.id,
+        });
       expect(await countsFor(parentProject.project.id, parent.id)).toEqual({
         completed: 1,
         total: 1,
@@ -473,22 +476,32 @@ describe("subtask counter mutation paths", () => {
         member.workspace.id,
       );
       try {
-        await eventContext.run({ initiatorId: "same-window" }, () =>
-          moveTask({
-            taskId: child.id,
-            destinationProjectId: destination.project.id,
-            currentUserId: member.user.id,
-          }),
+        await expect(moveChild()).rejects.toMatchObject({ status: 409 });
+        expect(await countsFor(parentProject.project.id, parent.id)).toEqual({
+          completed: 1,
+          total: 1,
+        });
+        expect(send).not.toHaveBeenCalled();
+
+        await deleteTaskRelation(
+          relation.id,
+          member.user.id,
+          member.workspace.id,
         );
         await vi.waitFor(() => expect(send).toHaveBeenCalled());
         expect(JSON.parse(send.mock.calls[0][0])).toEqual({
           type: "TASK_RELATION_UPDATED",
           projectId: parentProject.project.id,
-          taskId: "",
+          taskId: parent.id,
+          sourceTaskId: parent.id,
+          targetTaskId: child.id,
         });
         expect(await countsFor(parentProject.project.id, parent.id)).toEqual({
           completed: 0,
-          total: 1,
+          total: 0,
+        });
+        await expect(moveChild()).resolves.toMatchObject({
+          task: { projectId: destination.project.id },
         });
       } finally {
         removeConnection(parentProject.project.id, connection);
