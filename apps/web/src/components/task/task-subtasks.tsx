@@ -3,6 +3,7 @@ import { AnimatePresence } from "motion/react";
 import { Link2, Trash2Icon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import CreateTaskModal from "@/components/shared/modals/create-task-modal";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -14,10 +15,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import CircularProgress from "@/components/ui/circular-progress";
-import { Input } from "@/components/ui/input";
-import useCreateTask from "@/hooks/mutations/task/use-create-task";
+import { getInitialTaskColumn } from "@/lib/initial-task-column";
 import { useDeleteTask } from "@/hooks/mutations/task/use-delete-task";
-import useCreateTaskRelation from "@/hooks/mutations/task-relation/use-create-task-relation";
 import useDeleteTaskRelation from "@/hooks/mutations/task-relation/use-delete-task-relation";
 import { useGetColumns } from "@/hooks/queries/column/use-get-columns";
 import useGetTaskRelations from "@/hooks/queries/task-relation/use-get-task-relations";
@@ -39,6 +38,7 @@ type TaskSubtasksProps = {
   projectId: string;
   workspaceId: string;
   parentStatus: string;
+  parentTaskTitle: string;
 };
 
 export default function TaskSubtasks({
@@ -46,13 +46,12 @@ export default function TaskSubtasks({
   projectId,
   workspaceId,
   parentStatus,
+  parentTaskTitle,
 }: TaskSubtasksProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [linkOpen, setLinkOpen] = useState(false);
-  const detach = useDeleteTaskRelation(taskId);
   const [isAdding, setIsAdding] = useState(false);
-  const [newTitle, setNewTitle] = useState("");
   const [deleteTaskId, setDeleteTaskId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [focusedIndex, setFocusedIndex] = useState(-1);
@@ -64,9 +63,9 @@ export default function TaskSubtasks({
   const { data: workspaceUsers } = useGetActiveWorkspaceUsers(
     workspace?.id ?? "",
   );
-  const createTask = useCreateTask();
-  const createRelation = useCreateTaskRelation();
   const { mutateAsync: deleteTask } = useDeleteTask();
+  const { mutateAsync: deleteRelation, isPending: unlinkPending } =
+    useDeleteTaskRelation(taskId);
   const { data: columns = [], isLoading: isLoadingColumns } =
     useGetColumns(projectId);
   const { canCreateTasks, canUpdateTasks } = useWorkspacePermission();
@@ -74,9 +73,12 @@ export default function TaskSubtasks({
   const canEdit = canUpdateTasks();
   const canCreate = canCreateTasks();
 
-  const todoSlug = columns.find((c) => !c.isFinal)?.slug;
-  const canCreateSubtask =
-    parentStatus === "planned" || (!isLoadingColumns && Boolean(todoSlug));
+  const subtaskStatus =
+    parentStatus === "planned"
+      ? "planned"
+      : isLoadingColumns
+        ? undefined
+        : getInitialTaskColumn(columns)?.slug;
 
   const subtasks = relations
     .filter(
@@ -165,11 +167,19 @@ export default function TaskSubtasks({
     if (!container || totalCount === 0) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isAdding || linkOpen || deleteTaskId) return;
       const target = e.target as HTMLElement | null;
+      const dialog = target?.closest('[role="dialog"], [role="alertdialog"]');
+      if (dialog && !dialog.contains(container)) return;
       if (
         target?.closest(
           "input, textarea, [contenteditable='true'], .ProseMirror",
         )
+      )
+        return;
+      if (
+        (e.key === " " || e.key === "Enter") &&
+        target?.closest("[data-subtask-unlink]")
       )
         return;
 
@@ -233,6 +243,9 @@ export default function TaskSubtasks({
     return () => document.removeEventListener("keydown", handleKeyDown, true);
   }, [
     focusedIndex,
+    isAdding,
+    linkOpen,
+    deleteTaskId,
     totalCount,
     subtasks,
     hasSelection,
@@ -241,33 +254,6 @@ export default function TaskSubtasks({
     workspaceId,
     toggleSelection,
   ]);
-
-  const handleAddSubtask = async () => {
-    if (!canCreate || !canEdit || !newTitle.trim()) return;
-    const initialStatus = parentStatus === "planned" ? "planned" : todoSlug;
-    if (!initialStatus) return;
-
-    try {
-      const newTask = await createTask.mutateAsync({
-        title: newTitle.trim(),
-        description: "",
-        projectId,
-        status: initialStatus,
-        priority: "no-priority",
-      });
-
-      await createRelation.mutateAsync({
-        sourceTaskId: taskId,
-        targetTaskId: newTask.id,
-        relationType: "subtask",
-      });
-
-      setNewTitle("");
-      setIsAdding(false);
-    } catch {
-      toast.error(t("tasks:subtasks.createError"));
-    }
-  };
 
   const handleDeleteTask = async () => {
     if (!deleteTaskId) return;
@@ -289,6 +275,24 @@ export default function TaskSubtasks({
       );
     } finally {
       setDeleteTaskId(null);
+    }
+  };
+
+  const handleUnlink = async (relationId: string, childId: string) => {
+    try {
+      await deleteRelation(relationId);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(childId);
+        return next;
+      });
+      setFocusedIndex(-1);
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : t("tasks:subtasks.unlinkError"),
+      );
     }
   };
 
@@ -326,7 +330,7 @@ export default function TaskSubtasks({
                     data-task-action="addSubtask"
                     aria-label={`${t("tasks:subtasks.addAction")} ${t("tasks:subtasks.title")}`}
                     onClick={() => setIsAdding(true)}
-                    disabled={!canCreateSubtask}
+                    disabled={!subtaskStatus}
                   />
                 )}
               </div>
@@ -370,7 +374,9 @@ export default function TaskSubtasks({
                   canEdit={canEdit}
                   selectionRadius={getSelectionRadius(index, isSelected)}
                   assignee={getAssignee(subtask.task.userId)}
-                  onToggleComplete={() => handleToggleComplete(taskObj)}
+                  onToggleComplete={() =>
+                    handleToggleComplete(taskObj, subtask.task.isCompleted)
+                  }
                   onNavigate={() =>
                     navigate({
                       to: "/dashboard/workspace/$workspaceId/project/$projectId/task/$taskId",
@@ -381,66 +387,18 @@ export default function TaskSubtasks({
                       },
                     })
                   }
-                  onDetachClick={
-                    canEdit
-                      ? () => {
-                          detach.mutate(subtask.relation.id, {
-                            onError: () =>
-                              toast.error(t("tasks:hierarchy.detachError")),
-                          });
-                        }
-                      : undefined
-                  }
-                  isDetaching={detach.isPending}
                   onDeleteClick={() => setDeleteTaskId(subtask.task.id)}
+                  onUnlink={() =>
+                    void handleUnlink(subtask.relation.id, subtask.task.id)
+                  }
+                  unlinkPending={unlinkPending}
                 />
               );
             })}
           </AnimatePresence>
         </div>
 
-        {isAdding && canEdit && canCreate && (
-          <div className="flex items-center gap-2 px-1 pt-1">
-            <Input
-              size="sm"
-              placeholder={t("tasks:subtasks.inputPlaceholder")}
-              value={newTitle}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                setNewTitle(e.target.value)
-              }
-              onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
-                if (e.key === "Enter") handleAddSubtask();
-                if (e.key === "Escape") {
-                  e.stopPropagation();
-                  setIsAdding(false);
-                  setNewTitle("");
-                }
-              }}
-              autoFocus
-            />
-            <Button
-              size="xs"
-              onClick={handleAddSubtask}
-              disabled={
-                !newTitle.trim() || createTask.isPending || !canCreateSubtask
-              }
-            >
-              {t("tasks:subtasks.addAction")}
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => {
-                setIsAdding(false);
-                setNewTitle("");
-              }}
-            >
-              {t("common:actions.cancel")}
-            </Button>
-          </div>
-        )}
-
-        {!isAdding && totalCount === 0 && (
+        {totalCount === 0 && (
           <p className="px-2 py-1 text-muted-foreground text-xs">
             {t("tasks:subtasks.empty")}
           </p>
@@ -455,6 +413,17 @@ export default function TaskSubtasks({
         open={linkOpen}
         onOpenChange={setLinkOpen}
       />
+      {isAdding && canEdit && canCreate && (
+        <CreateTaskModal
+          open
+          parentTaskId={taskId}
+          parentTaskTitle={parentTaskTitle}
+          projectId={projectId}
+          status={subtaskStatus}
+          onClose={() => setIsAdding(false)}
+        />
+      )}
+
       <AlertDialog
         open={!!deleteTaskId}
         onOpenChange={(open) => !open && setDeleteTaskId(null)}

@@ -13,6 +13,7 @@ import {
   taskTable,
 } from "../../database/schema";
 import { publishEvent } from "../../events";
+import { prepareGithubMove } from "../../plugins/github/services/detached-issue";
 import { assertProjectAccess } from "../../project-access/assert-project-access";
 import { filterUsersWithProjectAccess } from "../../project-access/filter-users-with-project-access";
 import { claimTaskNumber } from "./claim-task-numbers";
@@ -139,6 +140,7 @@ async function moveTask({
           message: "Project was moved to another workspace, please try again",
         });
     }
+    await prepareGithubMove(tx, taskId, sourceProject.id, destinationProjectId);
     const nextTaskNumber = await claimTaskNumber(destinationProjectId, tx);
     const nextPosition = await nextTaskPosition(
       tx,
@@ -226,6 +228,26 @@ async function moveTask({
       .update(assetTable)
       .set({ projectId: destinationProjectId })
       .where(eq(assetTable.taskId, taskId));
+
+    await createActivities(
+      [
+        {
+          taskId,
+          type: "moved",
+          userId: currentUserId,
+          content: null,
+          eventData: {
+            fromProjectId: sourceProject.id,
+            fromProjectName: sourceProject.name,
+            toProjectId: destinationProject.id,
+            toProjectName: destinationProject.name,
+            oldStatus: existingTask.status,
+            newStatus: resolvedColumn.slug,
+          },
+        },
+      ],
+      tx,
+    );
 
     return movedTask;
   });

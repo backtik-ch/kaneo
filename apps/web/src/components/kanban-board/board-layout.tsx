@@ -1,5 +1,5 @@
 import { cva } from "class-variance-authority";
-import type { ReactNode, Ref } from "react";
+import type { ComponentPropsWithRef, ReactNode, Ref } from "react";
 import { cn } from "@/lib/cn";
 import { getColumnIcon } from "@/lib/column";
 import { useBackgroundStore } from "@/store/background";
@@ -79,12 +79,15 @@ export function BoardColumns({
 
 export function BoardLane({
   laneRef,
+  label,
   scrollRef,
   isOver,
   header,
   footer,
   children,
-}: {
+  ...triggerProps
+}: ComponentPropsWithRef<"div"> & {
+  label?: string;
   laneRef: Ref<HTMLDivElement>;
   scrollRef?: Ref<HTMLDivElement>;
   isOver: boolean;
@@ -94,7 +97,12 @@ export function BoardLane({
 }) {
   const { background } = useBackgroundStore();
   return (
-    <div className="h-full max-w-96 min-w-[min(20rem,calc(100vw-4.5rem))] shrink-0 flex-1 snap-start">
+    <div
+      {...triggerProps}
+      role={label ? "region" : undefined}
+      aria-label={label}
+      className="h-full max-w-96 min-w-[min(20rem,calc(100vw-4.5rem))] shrink-0 flex-1 snap-start"
+    >
       <div
         ref={laneRef}
         className={columnVariants({

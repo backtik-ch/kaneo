@@ -153,7 +153,11 @@
 					"orchid": "Ungu Anggrek",
 					"sky": "Biru Langit"
 				},
-				"statusLoadError": "Project statuses couldn’t be loaded."
+				"statusLoadError": "Project statuses couldn’t be loaded.",
+				"statusChangedError": "Status yang dipilih tidak tersedia atau telah berubah. Pilih kembali status.",
+				"retryChangeTitle": "Mulai percobaan subtugas baru?",
+				"retryChangeDescription": "Subtugas sebelumnya mungkin sudah dibuat atau masih diproses. Percobaan baru dapat membuat duplikat. Periksa papan terlebih dahulu.",
+				"retryChangeConfirm": "Lanjutkan mengedit"
 			}
 		},
 		"plugins": {
@@ -673,7 +677,7 @@
 			"toastRuleSavedGeneric": "Aturan notifikasi ruang kerja disimpan",
 			"toastRuleRemovedGeneric": "Aturan notifikasi ruang kerja dihapus",
 			"eventPreferencesTitle": "Beri tahu saya tentang",
-			"eventPreferencesDescription": "Komentar, sebutan, dan perubahan status yang Anda buat sendiri tidak akan memicu notifikasi untuk Anda.",
+			"eventPreferencesDescription": "Anda tidak akan menerima notifikasi untuk penugasan, komentar, sebutan, atau perubahan status yang Anda buat sendiri.",
 			"eventTaskAssignments": "Penugasan",
 			"eventComments": "Komentar dan sebutan",
 			"eventCommentsHint": "Komentar baru di tugas Anda, dan siapa pun yang menyebut Anda dengan @mention.",
@@ -684,7 +688,7 @@
 			"saveEventPreferences": "Simpan jenis notifikasi",
 			"channelNotConnected": "Tidak terhubung",
 			"channelOff": "Nonaktif",
-			"channelsDescription": "Notifikasi selalu muncul di Kaneo. Hubungkan kanal untuk menerimanya juga di tempat lain.",
+			"channelsDescription": "Untuk menerima notifikasi di luar Kaneo, hubungkan satu kanal dan atur ruang kerja Anda di bawah ini.",
 			"channelsTitle": "Kanal",
 			"configure": "Atur",
 			"configureChannel": "Atur {{channel}}",
@@ -725,7 +729,7 @@
 			"stopSending": "Berhenti mengirim",
 			"stopSendingDescription": "Notifikasi dari ruang kerja ini hanya akan muncul di Kaneo.",
 			"stopSendingTitle": "Berhenti mengirim dari {{workspaceName}}?",
-			"workspacesDescription": "Pilih ruang kerja dan proyek mana yang dapat menggunakan kanal Anda.",
+			"workspacesDescription": "Untuk menerima notifikasi di luar Kaneo, pilih kanal dan simpan satu aturan untuk setiap ruang kerja.",
 			"workspacesTitle": "Ruang kerja"
 		},
 		"preferencesPage": {
@@ -1877,7 +1881,8 @@
 			"revokeConfirm": "Cabut feed",
 			"revokeConfirmDescription": "Aplikasi kalender yang menggunakan tautan ini tidak akan menerima pembaruan lagi. Tindakan ini tidak dapat dibatalkan.",
 			"revokeConfirmTitle": "Cabut feed ini?",
-			"revoking": "Mencabut…"
+			"revoking": "Mencabut…",
+			"projectLabel": "{{name}} (hanya proyek ini)"
 		},
 		"invitationEmailFailed": "Invitation saved, but email delivery failed. Check SMTP settings and resend the invitation.",
 		"billing": {
@@ -2791,7 +2796,7 @@
 			"registration": "Registration",
 			"registrationEnabled": "Open registration",
 			"requireEmailVerification": "Require email verification",
-			"requiresSmtp": "Requires SMTP",
+			"requiresSmtp": "Memerlukan SMTP",
 			"signInProviders": "Sign-in providers",
 			"title": "Settings",
 			"toast": {
@@ -3147,7 +3152,8 @@
 			},
 			"due_date_reminder": {
 				"title": "Tenggat tugas segera tiba",
-				"content": "{{taskTitle}} jatuh tempo dalam {{leadTime}}"
+				"content": "{{taskTitle}} jatuh tempo dalam {{leadTime}}",
+				"contentSoon": "Tenggat {{taskTitle}} sudah dekat"
 			},
 			"task_overdue": {
 				"title": "Tugas terlambat",
@@ -3292,7 +3298,11 @@
 			},
 			"importedFrom": "Imported from {{source}}",
 			"importedBy": "Imported by {{name}}",
-			"commentedOnForge": "berkomentar di {{forge}}"
+			"commentedOnForge": "berkomentar di {{forge}}",
+			"deleted": "Komentar dihapus",
+			"deleteDescription": "Komentar ini akan dihapus secara permanen.",
+			"deleteTitle": "Hapus komentar?",
+			"failedToDelete": "Gagal menghapus komentar"
 		},
 		"movedFromOtherProject": "moved task from another project to \"{{to}}\""
 	},
@@ -3498,7 +3508,20 @@
 			"deleteAction": "Hapus Tugas",
 			"completeAria": "Tandai subtugas selesai",
 			"progress": "{{completed}} dari {{total}} subtugas selesai",
-			"noCompletionColumn": "This project has no matching column for completing or reopening this subtask."
+			"noCompletionColumn": "This project has no matching column for completing or reopening this subtask.",
+			"removeChild": "Hapus tautan subtugas {{title}}",
+			"removeParent": "Hapus tautan tugas induk {{title}}",
+			"unlink": "Hapus tautan",
+			"unlinkError": "Gagal menghapus tautan tugas",
+			"addExisting": "Tautkan subtugas yang ada",
+			"chooseParent": "Tautkan tugas induk",
+			"create": "Buat subtugas",
+			"linkError": "Gagal menautkan tugas",
+			"loading": "Memuat tugas...",
+			"searchError": "Gagal memuat tugas",
+			"searchPlaceholder": "Cari tugas...",
+			"searchPrompt": "Ketik untuk mencari tugas",
+			"parentIndicator": "Subtugas dari {{title}}"
 		},
 		"properties": {
 			"title": "Properti",
@@ -3596,10 +3619,7 @@
 		"backlog": {
 			"pageTitle": "Backlog {{name}}",
 			"noTasksToMove": "Tidak ada tugas terencana untuk dipindahkan",
-			"moveAllConfirm": "Pindahkan semua {{count}} tugas terencana ke Perlu Dikerjakan?",
-			"moveAllSuccess": "Memindahkan {{count}} tugas ke Perlu Dikerjakan",
 			"plan": "Rencanakan",
-			"moveAllTooltip": "Pindahkan Semua yang Direncanakan ke Perlu Dikerjakan",
 			"moveAll": "Pindahkan Semua",
 			"addTask": "Tambah tugas",
 			"sections": {
@@ -3611,7 +3631,12 @@
 				"dueThisWeek": "Tenggat minggu ini",
 				"dueNextWeek": "Tenggat minggu depan",
 				"noDueDate": "Tanpa tenggat"
-			}
+			},
+			"moveAllToColumnConfirm": "Pindahkan semua {{count}} tugas yang direncanakan ke “{{column}}”?",
+			"moveAllToColumnSuccess": "{{count}} tugas dipindahkan ke “{{column}}”",
+			"moveAllToBoardTooltip": "Pindahkan semua tugas yang direncanakan ke papan",
+			"noOpenColumn": "Sebelum memindahkan tugas, tambahkan kolom terbuka dengan status unik ke papan.",
+			"moveAllChanged": "Backlog atau kolom tujuan telah berubah. Periksa kembali backlog dan coba lagi."
 		},
 		"sort": {
 			"direction": "Arah",
@@ -4439,6 +4464,7 @@
 		"errors": {
 			"notSignedIn": "Belum masuk",
 			"unreachable": "Tidak dapat menjangkau server. Periksa koneksi dan alamat server Anda.",
+			"httpsRequired": "Gunakan alamat HTTPS untuk masuk dengan aman.",
 			"sessionExpired": "Sesi Anda telah berakhir. Silakan masuk lagi.",
 			"forbidden": "Anda tidak memiliki izin untuk melakukannya.",
 			"notFound": "Tidak ditemukan.",
@@ -4451,6 +4477,7 @@
 			"deviceFailed": "Gagal masuk dengan perangkat (HTTP {{status}}).",
 			"apiKeyRejected": "API key tersebut ditolak.",
 			"signInRejected": "Server tidak menerima permintaan masuk.",
+			"unsupportedImage": "Format gambar ini tidak didukung. Pilih gambar lain.",
 			"uploadFailed": "Unggahan gagal ({{status}})"
 		},
 		"signIn": {
@@ -4460,7 +4487,7 @@
 			"captcha": "Server ini memerlukan pemeriksaan browser untuk langkah ini. Gunakan “Lanjutkan di browser”.",
 			"invalidClient": "Server ini tidak mengizinkan masuk dengan perangkat. Minta admin menambahkan “kaneo-cli” ke DEVICE_AUTH_CLIENT_IDS, atau masuk dengan kata sandi atau API key.",
 			"serverAddress": "Alamat server",
-			"serverAddressHint": "Alamat yang Anda gunakan untuk membuka Kaneo. Gunakan http:// untuk server tanpa TLS. Jika API berjalan di host lain, masukkan alamat API.",
+			"serverAddressHint": "Masukkan alamat HTTPS Kaneo. Jika API berjalan di server lain, gunakan alamat HTTPS API tersebut.",
 			"connect": "Hubungkan",
 			"recent": "Terbaru",
 			"change": "Ubah",
