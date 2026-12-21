@@ -205,19 +205,15 @@ describe("API integration: task hierarchy", () => {
       }),
     ).rejects.toThrow(/Detach/);
     await expect(
-      updateTask(
-        child.id,
-        child.title,
-        "to-do",
-        undefined,
-        undefined,
-        project.id,
-        "",
-        "low",
-        1,
-        undefined,
-        user.id,
-      ),
+      updateTask({
+        id: child.id,
+        title: child.title,
+        status: "to-do",
+        projectId: project.id,
+        priority: "low",
+        position: 1,
+        currentUserId: user.id,
+      }),
     ).rejects.toThrow(/Use the task move endpoint/);
     expect(
       (

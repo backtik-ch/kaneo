@@ -28,8 +28,8 @@ export async function assertSubtaskAcyclic(
     SELECT EXISTS (SELECT 1 FROM descendants WHERE id = ${sourceTaskId}) AS cyclic
   `);
   if (result.rows[0]?.cyclic) {
-    throw new HTTPException(400, {
-      message: "A subtask relation cannot create a circular hierarchy",
+    throw new HTTPException(409, {
+      message: "This relation would create a cycle in the task hierarchy",
     });
   }
 }
