@@ -5,6 +5,7 @@ import {
   integrationTable,
   jobLeaseTable,
 } from "../../database/schema";
+import { integrationForTask } from "../github/services/integration-task-scope";
 import {
   exportIntentKey,
   exportTextKey,
@@ -30,19 +31,21 @@ export async function claimConfirmedIssue(
   const [binding] = await tx
     .select({
       projectId: integrationTable.projectId,
-      provider: integrationTable.type,
+      type: integrationTable.type,
+      workspaceId: integrationTable.workspaceId,
       config: integrationTable.config,
     })
     .from(integrationTable)
     .where(eq(integrationTable.id, integrationId))
     .for("no key update");
-  if (!binding) throw new Error("Issue integration is unavailable");
+  const scoped = await integrationForTask(binding, taskId, tx);
+  if (!scoped) throw new Error("Issue integration is unavailable");
   // An already accepted POST must still be recorded if an admin paused sync.
   // The caller marks the link paused before any subsequent provider writes.
   const scope = issueCreationScope(
-    binding.projectId,
-    JSON.parse(binding.config),
-    binding.provider,
+    scoped.projectId,
+    JSON.parse(scoped.config),
+    scoped.type,
   );
   const [receipt] = await tx
     .delete(jobLeaseTable)

@@ -24,7 +24,11 @@ export async function integrationForTask<
     workspaceId?: string | null;
     type: string;
   },
->(integration: T | null | undefined, taskId: string) {
+>(
+  integration: T | null | undefined,
+  taskId: string,
+  database: IntegrationDatabase = db,
+) {
   if (!integration) return null;
   if (integration.type !== "github" || !integration.workspaceId) {
     return integration.projectId
@@ -32,7 +36,7 @@ export async function integrationForTask<
       : null;
   }
   const workspaceId = integration.workspaceId;
-  const [scoped] = await db
+  const [scoped] = await database
     .select({ projectId: taskTable.projectId })
     .from(taskTable)
     .innerJoin(projectTable, eq(projectTable.id, taskTable.projectId))

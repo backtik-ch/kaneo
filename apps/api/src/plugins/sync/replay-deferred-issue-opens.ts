@@ -27,7 +27,20 @@ async function replay(name: string, owner: string) {
     with: { project: true },
   });
   // Removed or repointed bindings must never receive work from a former target.
-  if (!integration || !matchesDeferredOpen(integration, job)) return true;
+  if (
+    !integration?.project ||
+    (integration.workspaceId &&
+      integration.workspaceId !== integration.project.workspaceId) ||
+    !matchesDeferredOpen(
+      {
+        ...integration,
+        projectId: integration.project.id,
+        project: integration.project,
+      },
+      job,
+    )
+  )
+    return true;
   const eligible = await db.query.integrationTable.findFirst({
     columns: { id: true },
     where: and(

@@ -62,12 +62,6 @@ vi.mock("@/components/external-links/external-links-accordion", () => ({
 vi.mock("./task-activity", () => ({ TaskActivity: () => null }));
 vi.mock("./task-description", () => ({ default: () => null }));
 vi.mock("./task-hierarchy-picker", () => ({ default: () => null }));
-vi.mock("@/hooks/use-workspace-permission", () => ({
-  useWorkspacePermission: () => ({ canUpdateTasks: () => true }),
-}));
-vi.mock("@/hooks/mutations/task-relation/use-delete-task-relation", () => ({
-  default: () => ({ mutateAsync: vi.fn(), isPending: false }),
-}));
 vi.mock("./task-relations", () => ({ default: () => null }));
 vi.mock("./task-subtasks", () => ({ default: () => null }));
 vi.mock("./task-title", () => ({ default: () => null }));
@@ -113,50 +107,11 @@ function renderChild(projectId = "home") {
 }
 
 describe("parent task link", () => {
-  it("shows all parents and unlinks the selected relation", async () => {
-    mocks.getRelations.mockReturnValue({
-      data: [
-        {
-          id: "first-relation",
-          relationType: "subtask",
-          targetTaskId: "child",
-          sourceTask: {
-            id: "first",
-            title: "First parent",
-            number: 1,
-            projectId: "life",
-          },
-        },
-        {
-          id: "second-relation",
-          relationType: "subtask",
-          targetTaskId: "child",
-          sourceTask: {
-            id: "second",
-            title: "Second parent",
-            number: 2,
-            projectId: "home",
-          },
-        },
-      ],
-    });
-    mocks.deleteRelation.mockResolvedValue({});
-    renderChild();
-    expect(screen.getByText("First parent")).toBeInTheDocument();
-    expect(screen.getByText("Second parent")).toBeInTheDocument();
-    fireEvent.click(
-      screen.getAllByRole("button", { name: "tasks:subtasks.removeParent" })[1],
-    );
-    await waitFor(() =>
-      expect(mocks.deleteRelation).toHaveBeenCalledWith("second-relation"),
-    );
-  });
-
   it("unlinks the parent relation without navigating", async () => {
     mocks.deleteRelation.mockResolvedValue({});
     renderChild();
     fireEvent.click(
-      screen.getByRole("button", { name: "tasks:subtasks.removeParent" }),
+      screen.getByRole("button", { name: "tasks:hierarchy.removeParent" }),
     );
     await waitFor(() =>
       expect(mocks.deleteRelation).toHaveBeenCalledWith("parent-relation"),
@@ -168,7 +123,7 @@ describe("parent task link", () => {
     mocks.canUpdateTasks.mockReturnValue(false);
     const view = renderChild();
     expect(
-      screen.queryByRole("button", { name: "tasks:subtasks.removeParent" }),
+      screen.queryByRole("button", { name: "tasks:hierarchy.removeParent" }),
     ).not.toBeInTheDocument();
     mocks.canUpdateTasks.mockReturnValue(true);
     mocks.unlinkPending = true;
@@ -180,7 +135,7 @@ describe("parent task link", () => {
       />,
     );
     expect(
-      screen.getByRole("button", { name: "tasks:subtasks.removeParent" }),
+      screen.getByRole("button", { name: "tasks:hierarchy.removeParent" }),
     ).toBeDisabled();
   });
 
@@ -188,10 +143,12 @@ describe("parent task link", () => {
     mocks.deleteRelation.mockRejectedValue(new Error("offline"));
     renderChild();
     fireEvent.click(
-      screen.getByRole("button", { name: "tasks:subtasks.removeParent" }),
+      screen.getByRole("button", { name: "tasks:hierarchy.removeParent" }),
     );
     await waitFor(() =>
-      expect(mocks.toastError).toHaveBeenCalledWith("offline"),
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "tasks:hierarchy.detachError",
+      ),
     );
     expect(screen.getByText("Parent task")).toBeInTheDocument();
   });

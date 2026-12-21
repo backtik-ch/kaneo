@@ -8,6 +8,7 @@ import {
 } from "../../database/schema";
 import { publishEvent } from "../../events";
 import { activeIntegrationCondition } from "../active-integration-condition";
+import { integrationForTask } from "../github/services/integration-task-scope";
 import { getPlugin } from "../registry";
 import { clearIssueInitialization } from "./issue-initialization-receipt";
 import { cleanupIssueTextReceipts } from "./issue-text-receipt";
@@ -18,12 +19,13 @@ import { issueCreationScope } from "./issue-creation-scope";
 async function recover(name: string, owner: string, linkId?: string) {
   const [, integrationId, taskId, scope] = name.split(":");
   if (!integrationId || !taskId || !scope) return "stale";
-  const integration = await db.query.integrationTable.findFirst({
+  const storedIntegration = await db.query.integrationTable.findFirst({
     where: and(
       eq(integrationTable.id, integrationId),
       activeIntegrationCondition(),
     ),
   });
+  const integration = await integrationForTask(storedIntegration, taskId);
   if (!integration) return "stale";
   const { projectId, type } = integration;
   const config = JSON.parse(integration.config);
@@ -112,7 +114,13 @@ export async function replayIssueCreationReceipts() {
     with due as (
       select j.name from job_lease j
       left join integration i on i.id = split_part(j.name, ':', 2)
-      left join task t on t.id = split_part(j.name, ':', 3) and t.project_id = i.project_id
+      left join task t on t.id = split_part(j.name, ':', 3)
+        and (
+          (i.workspace_id is null and t.project_id = i.project_id)
+          or (i.type = 'github' and exists (
+            select 1 from project p where p.id = t.project_id and p.workspace_id = i.workspace_id
+          ))
+        )
       where (j.name like 'sync-init:%' or (
           j.name like 'sync-export:%' and i.is_active and t.id is not null
           and (j.owner ~ '^[1-9][0-9]*$' or j.owner = 'retry' or j.owner like 'retry:%')

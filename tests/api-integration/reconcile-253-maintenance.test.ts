@@ -10,7 +10,7 @@ function migration(name: string) {
   );
 }
 
-const reconcile = migration("0081_reconcile_253_maintenance");
+const reconcile = migration("0082_reconcile_253_maintenance");
 
 // Model the stable journal and the main-only objects restored by 0080.
 // The Tangled migration has the same timestamp on all three paths.
@@ -87,8 +87,8 @@ it.each(["2.52", "2.53", "main"])(
       await client.query(seed);
       if (source === "2.53") await client.query(alreadyUpgraded);
       if (source !== "main") {
-        await client.query(migration("0079_unique_workspace_roles"));
-        await client.query(migration("0080_reconcile_tangled_maintenance"));
+        await client.query(migration("0080_unique_workspace_roles"));
+        await client.query(migration("0081_reconcile_tangled_maintenance"));
       }
       await client.query(reconcile);
       const read = async (query: string) => (await client.query(query)).rows;

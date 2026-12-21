@@ -23,7 +23,7 @@ vi.mock("../../apps/api/src/plugins/gitlab/utils/sync-label-to-gitlab", () => ({
 
 const migration = readFileSync(
   new URL(
-    "../../apps/api/drizzle/0081_reconcile_253_maintenance.sql",
+    "../../apps/api/drizzle/0082_reconcile_253_maintenance.sql",
     import.meta.url,
   ),
   "utf8",

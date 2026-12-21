@@ -16,11 +16,12 @@ import {
   uncertainOutboundIntents,
   type SyncStamp,
 } from "../utils/sync-echo";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import db from "../../../database";
 import {
   externalLinkTable,
   integrationTable,
+  projectTable,
   taskTable,
 } from "../../../database/schema";
 
@@ -91,9 +92,19 @@ export async function createExternalLink(
   const [task] = await database
     .select({ id: taskTable.id })
     .from(taskTable)
+    .innerJoin(projectTable, eq(projectTable.id, taskTable.projectId))
     .innerJoin(
       integrationTable,
-      eq(integrationTable.projectId, taskTable.projectId),
+      or(
+        and(
+          isNull(integrationTable.workspaceId),
+          eq(integrationTable.projectId, taskTable.projectId),
+        ),
+        and(
+          eq(integrationTable.type, "github"),
+          eq(integrationTable.workspaceId, projectTable.workspaceId),
+        ),
+      ),
     )
     .where(
       and(
