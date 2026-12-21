@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -13,6 +19,10 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   getProject: vi.fn(),
   getRelations: vi.fn(),
+  deleteRelation: vi.fn(),
+  canUpdateTasks: vi.fn(),
+  toastError: vi.fn(),
+  unlinkPending: false,
 }));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -31,6 +41,18 @@ vi.mock("@/hooks/queries/task/use-get-task", () => ({
 vi.mock("@/hooks/queries/task-relation/use-get-task-relations", () => ({
   default: () => mocks.getRelations(),
 }));
+vi.mock("@/hooks/mutations/task-relation/use-delete-task-relation", () => ({
+  default: () => ({
+    mutateAsync: mocks.deleteRelation,
+    isPending: mocks.unlinkPending,
+  }),
+}));
+vi.mock("@/hooks/use-workspace-permission", () => ({
+  useWorkspacePermission: () => ({ canUpdateTasks: mocks.canUpdateTasks }),
+}));
+vi.mock("@/lib/toast", () => ({
+  toast: { error: mocks.toastError },
+}));
 vi.mock("@/hooks/queries/external-link/use-external-links", () => ({
   default: () => ({ data: [], isLoading: false }),
 }));
@@ -40,21 +62,18 @@ vi.mock("@/components/external-links/external-links-accordion", () => ({
 vi.mock("./task-activity", () => ({ TaskActivity: () => null }));
 vi.mock("./task-description", () => ({ default: () => null }));
 vi.mock("./task-hierarchy-picker", () => ({ default: () => null }));
-vi.mock("@/hooks/use-workspace-permission", () => ({
-  useWorkspacePermission: () => ({ canUpdateTasks: () => true }),
-}));
-vi.mock("@/hooks/mutations/task-relation/use-delete-task-relation", () => ({
-  default: () => ({ mutateAsync: vi.fn(), isPending: false }),
-}));
 vi.mock("./task-relations", () => ({ default: () => null }));
 vi.mock("./task-subtasks", () => ({ default: () => null }));
 vi.mock("./task-title", () => ({ default: () => null }));
 vi.mock("./task-time-tracking", () => ({ TaskTimeTracking: () => null }));
 
 beforeEach(() => {
+  mocks.canUpdateTasks.mockReturnValue(true);
+  mocks.unlinkPending = false;
   mocks.getRelations.mockReturnValue({
     data: [
       {
+        id: "parent-relation",
         relationType: "subtask",
         sourceTaskId: "parent",
         targetTaskId: "child",
@@ -88,6 +107,51 @@ function renderChild(projectId = "home") {
 }
 
 describe("parent task link", () => {
+  it("unlinks the parent relation without navigating", async () => {
+    mocks.deleteRelation.mockResolvedValue({});
+    renderChild();
+    fireEvent.click(
+      screen.getByRole("button", { name: "tasks:hierarchy.removeParent" }),
+    );
+    await waitFor(() =>
+      expect(mocks.deleteRelation).toHaveBeenCalledWith("parent-relation"),
+    );
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it("hides unlink without permission and disables it during a request", () => {
+    mocks.canUpdateTasks.mockReturnValue(false);
+    const view = renderChild();
+    expect(
+      screen.queryByRole("button", { name: "tasks:hierarchy.removeParent" }),
+    ).not.toBeInTheDocument();
+    mocks.canUpdateTasks.mockReturnValue(true);
+    mocks.unlinkPending = true;
+    view.rerender(
+      <TaskDetailsContent
+        taskId="child"
+        projectId="home"
+        workspaceId="workspace"
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "tasks:hierarchy.removeParent" }),
+    ).toBeDisabled();
+  });
+
+  it("reports a failed unlink and keeps the parent visible", async () => {
+    mocks.deleteRelation.mockRejectedValue(new Error("offline"));
+    renderChild();
+    fireEvent.click(
+      screen.getByRole("button", { name: "tasks:hierarchy.removeParent" }),
+    );
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "tasks:hierarchy.detachError",
+      ),
+    );
+    expect(screen.getByText("Parent task")).toBeInTheDocument();
+  });
   it.each(["home", "life"])(
     "uses the parent's project when the child belongs to %s",
     (projectId) => {

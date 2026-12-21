@@ -1,8 +1,14 @@
+import { claimConfirmedIssue } from "../../sync/claim-confirmed-issue";
+import {
+  queueIssueInitialization,
+  clearIssueInitialization,
+} from "../../sync/issue-initialization-receipt";
 import { randomUUID } from "node:crypto";
 import {
   parseDeferredIssueEdit,
   type IssueField,
 } from "../utils/deferred-issue-edit";
+import { isRestoreRetry } from "../utils/restore-retry";
 import { mergeSyncMetadata } from "../utils/merge-sync-metadata";
 import { parseLinkMetadata } from "../utils/parse-link-metadata";
 import {
@@ -10,11 +16,12 @@ import {
   uncertainOutboundIntents,
   type SyncStamp,
 } from "../utils/sync-echo";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import db from "../../../database";
 import {
   externalLinkTable,
   integrationTable,
+  projectTable,
   taskTable,
 } from "../../../database/schema";
 
@@ -39,6 +46,7 @@ export type UpdateExternalLinkParams = {
     scope: string;
   };
   completeDeferredEdit?: string;
+  completeRestoredState?: string;
   retireUncertainOutbound?: IssueField;
   retireOutboundIntents?: { field: IssueField; intentIds: string[] };
   outbound?: {
@@ -65,14 +73,38 @@ export async function createExternalLink(
   database: DbOrTx = db,
 ): Promise<{ id: string }> {
   if (database === db) {
-    return db.transaction((tx) => createExternalLink(params, tx));
+    return db.transaction(async (tx) => {
+      if (
+        params.resourceType !== "issue" ||
+        params.metadata?.createdFrom !== "kaneo"
+      )
+        return createExternalLink(params, tx);
+      const scope = await claimConfirmedIssue(tx, params);
+      const link = await createExternalLink(params, tx);
+      if (
+        params.metadata.syncInitializationPending === true &&
+        !params.metadata.syncFilterPaused
+      )
+        await queueIssueInitialization(tx, params, scope, link.id);
+      return link;
+    });
   }
   const [task] = await database
     .select({ id: taskTable.id })
     .from(taskTable)
+    .innerJoin(projectTable, eq(projectTable.id, taskTable.projectId))
     .innerJoin(
       integrationTable,
-      eq(integrationTable.projectId, taskTable.projectId),
+      or(
+        and(
+          isNull(integrationTable.workspaceId),
+          eq(integrationTable.projectId, taskTable.projectId),
+        ),
+        and(
+          eq(integrationTable.type, "github"),
+          eq(integrationTable.workspaceId, projectTable.workspaceId),
+        ),
+      ),
     )
     .where(
       and(
@@ -156,6 +188,7 @@ export async function updateExternalLink(
     params.observedOutbound ||
     params.deferredEdit ||
     params.completeDeferredEdit ||
+    params.completeRestoredState ||
     params.retireOutboundIntents ||
     params.retireUncertainOutbound
   ) {
@@ -173,6 +206,23 @@ export async function updateExternalLink(
       const previousJob = parseDeferredIssueEdit(metadata.deferredIssueEdit);
       if (params.completeDeferredEdit === previousJob?.id)
         delete merged.deferredIssueEdit;
+      if (params.completeRestoredState && previousJob) {
+        if (previousJob.id === params.completeRestoredState) {
+          const repairFields = previousJob.repairFields?.filter(
+            (field) => field !== "state",
+          );
+          if (previousJob.fields.length || repairFields?.length)
+            merged.deferredIssueEdit = {
+              ...previousJob,
+              id: randomUUID(),
+              repairFields,
+            };
+          else delete merged.deferredIssueEdit;
+        } else if (previousJob.repairFields?.includes("state")) {
+          // A newer job may still need a different state. Leave it for replay.
+          merged.syncInitializationPending = true;
+        }
+      }
       if (params.deferredEdit) {
         const { fields, repairFields = [], scope } = params.deferredEdit;
         // The last queued direction for each field supersedes its older intent.
@@ -186,8 +236,17 @@ export async function updateExternalLink(
             ...repairFields,
           ]),
         ];
+        // Appending text must not invalidate an in-flight state verification.
+        // Completing that state repair rotates the ID and keeps the text work.
+        const keepRestore =
+          metadata.syncRestored === true &&
+          metadata.syncInitializationPending === true &&
+          previousJob?.scope === scope &&
+          isRestoreRetry(previousJob) &&
+          !fields.includes("state") &&
+          !repairFields.includes("state");
         merged.deferredIssueEdit = {
-          id: randomUUID(),
+          id: keepRestore ? previousJob.id : randomUUID(),
           scope,
           ...(repairs.length ? { repairFields: repairs } : {}),
           fields: [
@@ -260,6 +319,12 @@ export async function updateExternalLink(
           metadata: JSON.stringify(merged),
         })
         .where(eq(externalLinkTable.id, id));
+      if (
+        metadata.syncInitializationPending === true &&
+        (merged.syncInitializationPending === false ||
+          merged.syncFilterPaused === true)
+      )
+        await clearIssueInitialization(tx, id);
       return true;
     });
   }

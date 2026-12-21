@@ -8,9 +8,10 @@ import {
 } from "../../../database/schema";
 import { activeIntegrationCondition } from "../../active-integration-condition";
 
-export type IntegrationDatabase =
-  | typeof db
-  | Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type IntegrationTransaction = Parameters<
+  Parameters<typeof db.transaction>[0]
+>[0];
+export type IntegrationDatabase = typeof db | IntegrationTransaction;
 type IntegrationScope = {
   id: string;
   projectId: string;
@@ -23,7 +24,11 @@ export async function integrationForTask<
     workspaceId?: string | null;
     type: string;
   },
->(integration: T | null | undefined, taskId: string) {
+>(
+  integration: T | null | undefined,
+  taskId: string,
+  database: IntegrationDatabase = db,
+) {
   if (!integration) return null;
   if (integration.type !== "github" || !integration.workspaceId) {
     return integration.projectId
@@ -31,7 +36,7 @@ export async function integrationForTask<
       : null;
   }
   const workspaceId = integration.workspaceId;
-  const [scoped] = await db
+  const [scoped] = await database
     .select({ projectId: taskTable.projectId })
     .from(taskTable)
     .innerJoin(projectTable, eq(projectTable.id, taskTable.projectId))
@@ -47,7 +52,7 @@ export async function withIntegrationTask<T>(
   taskId: string | null,
   integration: IntegrationScope,
   apply: (
-    database: IntegrationDatabase,
+    database: IntegrationTransaction,
     afterCommit: (effect: () => Promise<void>) => void,
   ) => Promise<T>,
   expectedBinding?: {

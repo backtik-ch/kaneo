@@ -8,6 +8,7 @@ import {
 } from "../../database/schema";
 import { publishEvent } from "../../events";
 import { assertProjectAccess } from "../../project-access/assert-project-access";
+import { assertSubtaskAcyclic } from "../assert-subtask-acyclic";
 
 import { lockTaskHierarchy } from "../hierarchy";
 
@@ -109,39 +110,23 @@ async function createTaskRelation({
           message: "Parent and child tasks must belong to the same project",
         });
       }
-      const hierarchy = await tx
-        .select({
-          sourceTaskId: taskRelationTable.sourceTaskId,
-          targetTaskId: taskRelationTable.targetTaskId,
-        })
+      const [existingParent] = await tx
+        .select({ id: taskRelationTable.id })
         .from(taskRelationTable)
-        .innerJoin(taskTable, eq(taskRelationTable.sourceTaskId, taskTable.id))
         .where(
           and(
             eq(taskRelationTable.relationType, "subtask"),
-            eq(taskTable.projectId, sourceTask.projectId),
+            eq(taskRelationTable.targetTaskId, targetTaskId),
           ),
-        );
-      if (hierarchy.some((link) => link.targetTaskId === targetTaskId)) {
+        )
+        .limit(1);
+      if (existingParent) {
         throw new HTTPException(409, {
           message:
             "This task already has a parent; detach it before selecting another parent",
         });
       }
-      const parents = new Map(
-        hierarchy.map((link) => [link.targetTaskId, link.sourceTaskId]),
-      );
-      const visited = new Set<string>();
-      let ancestor: string | undefined = sourceTaskId;
-      while (ancestor) {
-        if (ancestor === targetTaskId || visited.has(ancestor)) {
-          throw new HTTPException(409, {
-            message: "This relation would create a cycle in the task hierarchy",
-          });
-        }
-        visited.add(ancestor);
-        ancestor = parents.get(ancestor);
-      }
+      await assertSubtaskAcyclic(tx, workspaceId, sourceTaskId, targetTaskId);
     }
 
     const existing = await tx
